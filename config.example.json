@@ -1,0 +1,36 @@
+{
+  "server": {
+    "address": "127.0.0.1:8080",
+    "max_header_bytes": 1048576,
+    "max_body_bytes": 1048576,
+    "read_header_timeout": "5s",
+    "read_timeout": "15s",
+    "write_timeout": "35s",
+    "idle_timeout": "60s",
+    "request_timeout": "30s",
+    "shutdown_timeout": "15s"
+  },
+  "database": {
+    "path": "memory.db",
+    "auto_migrate": true
+  },
+  "log": {
+    "level": "info"
+  },
+  "token": {
+    "issuer": "memory-server",
+    "access_ttl": "15m",
+    "refresh_ttl": "720h"
+  },
+  "rate_limit": {
+    "requests_per_minute": 120,
+    "burst": 20
+  },
+  "extraction": {
+    "enabled": false,
+    "provider": "openai-compatible",
+    "timeout": "30s",
+    "retries": 2,
+    "concurrency": 2
+  }
+}

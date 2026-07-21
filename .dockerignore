@@ -1,0 +1,13 @@
+.git
+.github
+.env
+bin
+dist
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+coverage.out
+server
+server.exe
