@@ -20,7 +20,7 @@ import (
 var embeddedMigrations embed.FS
 
 var migrationNamePattern = regexp.MustCompile(`^(\d{4})_([a-z0-9_]+)\.sql$`)
-var forbiddenMigrationStatement = regexp.MustCompile(`(?i)\b(BEGIN|COMMIT|ROLLBACK|VACUUM)\b`)
+var forbiddenMigrationStatement = regexp.MustCompile(`(?im)^\s*(?:BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?\s*;|COMMIT\b|ROLLBACK\b|VACUUM\b)`)
 
 type migration struct {
 	version  int

@@ -16,6 +16,7 @@ Keep dependency direction explicit:
 ## Developer Commands
 
 - Format: `gofmt -w .`
+- Check formatting without edits: `test -z "$(gofmt -l .)"`
 - Static checks: `go vet ./...`
 - Unit and integration tests: `go test ./...`
 - Race tests: `go test -race ./...`

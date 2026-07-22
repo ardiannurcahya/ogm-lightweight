@@ -179,8 +179,10 @@ ports:
   - "127.0.0.1:8080:8080"
 ```
 
-OGM Lightweight has no application authentication or built-in TLS in the
-current release. Do not publish it to an untrusted network.
+OGM Lightweight requires bearer authentication for protected REST and MCP
+operations, but does not provide built-in TLS. Keep the default loopback bind or
+place it behind a carefully configured TLS reverse proxy; do not publish plain
+HTTP to an untrusted network.
 
 ## Run From Source
 

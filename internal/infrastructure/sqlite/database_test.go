@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -154,6 +155,43 @@ func TestPathValidationIsSecretSafe(t *testing.T) {
 		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), path) && path != "" {
 			t.Fatalf("dataSourceName() error exposed path: %v", err)
 		}
+	}
+}
+
+func TestDatabaseFilePermissionsArePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.db")
+	database := openDatabaseAt(t, path)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("database permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	_ = database
+}
+
+func TestDatabasePathAndDSNReturnsValidatedAbsolutePath(t *testing.T) {
+	relative := filepath.Join("relative", "database.db")
+	parent := filepath.Join(t.TempDir(), "relative")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(filepath.Dir(parent)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+	dsn, absolute, err := databasePathAndDSN(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(parent, "database.db")
+	if absolute != want || !strings.HasPrefix(dsn, "file:") {
+		t.Fatalf("databasePathAndDSN() = (%q, %q), want absolute %q", dsn, absolute, want)
 	}
 }
 

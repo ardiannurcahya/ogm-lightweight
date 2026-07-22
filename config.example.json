@@ -10,6 +10,15 @@
     "request_timeout": "30s",
     "shutdown_timeout": "15s"
   },
+  "admin": {
+    "secure_cookies": false
+  },
+  "mcp": {
+    "allowed_origins": [],
+    "session_ttl": "30m",
+    "max_sessions": 1000,
+    "max_batch_size": 20
+  },
   "database": {
     "path": "memory.db",
     "auto_migrate": true
@@ -29,6 +38,7 @@
   "extraction": {
     "enabled": false,
     "provider": "openai-compatible",
+    "allow_private_http": false,
     "timeout": "30s",
     "retries": 2,
     "concurrency": 2

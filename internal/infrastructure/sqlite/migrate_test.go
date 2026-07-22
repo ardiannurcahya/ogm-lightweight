@@ -20,7 +20,7 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 			t.Fatalf("Initialize() attempt %d error = %v", attempt+1, err)
 		}
 	}
-	assertMigrationCount(t, database, 2)
+	assertMigrationCount(t, database, 11)
 }
 
 func TestInitializationWithoutAutoMigrationIsNotReady(t *testing.T) {
@@ -140,7 +140,7 @@ func TestUpgradeFromPreviousSchemaFixture(t *testing.T) {
 	if err := database.Initialize(ctx, true); err != nil {
 		t.Fatalf("Initialize(current) error = %v", err)
 	}
-	assertMigrationCount(t, database, 2)
+	assertMigrationCount(t, database, 11)
 	var value, updatedAt string
 	if err := database.db.QueryRowContext(ctx, "SELECT value, updated_at FROM instance_metadata WHERE key = 'fixture'").Scan(&value, &updatedAt); err != nil {
 		t.Fatalf("query upgraded fixture: %v", err)
@@ -174,7 +174,7 @@ func TestConcurrentMigrationOfSameDatabaseIsIdempotent(t *testing.T) {
 			t.Fatalf("concurrent Initialize() error = %v", err)
 		}
 	}
-	assertMigrationCount(t, first, 2)
+	assertMigrationCount(t, first, 11)
 }
 
 func TestMigrationAssetsAreValidAndPreviousFixtureIsExactPrefix(t *testing.T) {

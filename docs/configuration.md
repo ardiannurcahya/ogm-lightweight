@@ -26,6 +26,9 @@ Use absolute paths for persistent installations:
   "server": {
     "address": "127.0.0.1:8080"
   },
+  "admin": {
+    "secure_cookies": true
+  },
   "database": {
     "path": "/absolute/path/to/ogm-lightweight/memory.db",
     "auto_migrate": true
@@ -56,6 +59,11 @@ These settings affect observable behavior in the current server:
 | `server.idle_timeout`        | `MEMORY_SERVER_IDLE_TIMEOUT`        | `60s`            |
 | `server.request_timeout`     | `MEMORY_SERVER_REQUEST_TIMEOUT`     | `30s`            |
 | `server.shutdown_timeout`    | `MEMORY_SERVER_SHUTDOWN_TIMEOUT`    | `15s`            |
+| `admin.secure_cookies`       | `MEMORY_ADMIN_SECURE_COOKIES`       | `false`          |
+| `mcp.allowed_origins`        | `MEMORY_MCP_ALLOWED_ORIGINS`        | `[]`             |
+| `mcp.session_ttl`            | `MEMORY_MCP_SESSION_TTL`            | `30m`            |
+| `mcp.max_sessions`           | `MEMORY_MCP_MAX_SESSIONS`           | `1000`           |
+| `mcp.max_batch_size`         | `MEMORY_MCP_MAX_BATCH_SIZE`         | `20`             |
 | `database.path`              | `MEMORY_DATABASE_PATH`              | `memory.db`      |
 | `database.auto_migrate`      | `MEMORY_DATABASE_AUTO_MIGRATE`      | `true`           |
 | `log.level`                  | `MEMORY_LOG_LEVEL`                  | `info`           |
@@ -65,11 +73,23 @@ These settings affect observable behavior in the current server:
 `server.write_timeout` must exceed `server.request_timeout` by at least one
 second. Log level must be `debug`, `info`, `warn`, or `error`.
 
+`admin.secure_cookies` may be `false` only when `server.address` is a loopback
+address. This permits a complete admin login flow during local HTTP development.
+Set it to `true` in production and expose the admin interface only through
+HTTPS. Wildcard, hostname, and other non-loopback listeners are rejected when
+secure cookies are disabled.
+
+`mcp.allowed_origins` contains exact browser origins. The environment form is a
+comma-separated list. Matching canonicalizes hostname case and default ports,
+but never ignores scheme or effective port. An empty list rejects requests that
+send `Origin`; non-browser MCP clients normally omit it. MCP sessions expire
+after inactivity, are capped process-wide, and are removed on protocol shutdown,
+explicit DELETE, or process shutdown.
+
 ## Reserved Settings
 
-The following settings are parsed and validated for the planned product
-surface, but their corresponding runtime features are not implemented in the
-current release. Do not treat them as active security or integration controls.
+The token and rate-limit settings below are active security controls. Extraction
+settings remain reserved until the extraction milestone.
 
 <!-- markdownlint-disable MD013 -->
 
@@ -92,16 +112,21 @@ current release. Do not treat them as active security or integration controls.
 
 <!-- markdownlint-enable MD013 -->
 
-Enabling extraction validates provider configuration but does not currently
-invoke a provider. Token settings do not currently enable authentication, and
-rate-limit settings do not currently enforce request limits.
+Access tokens are signed with the configured key. If no signing key is
+configured, the process generates an ephemeral key at startup, invalidating
+access tokens on restart; production deployments should inject a stable key.
+Refresh tokens and API-key secrets are stored only as hashes. API-key rate
+limiting is enforced per key with the configured burst and refill rate.
 
 ## Command-Line Flags
 
 ```text
--config <path>  Load a JSON configuration file.
--migrate        Apply pending migrations, validate SQLite, and exit.
+serve [-config <path>]    Start the server. This is the default command.
+migrate [-config <path>]  Apply pending migrations, validate SQLite, and exit.
 ```
+
+The legacy `-config <path>` and `-migrate` flags remain supported for existing
+scripts.
 
 Normal exit returns code `0`. Configuration, database, migration, or runtime
 failure returns code `1`. Invalid command-line usage returns code `2`.
@@ -136,5 +161,4 @@ $env:MEMORY_LOG_LEVEL = "info"
 - Configuration and database paths should be readable only by the service
   account when they contain sensitive data.
 
-Reserved secrets do not activate the corresponding feature in the current
-release.
+Extraction provider secrets are required only when extraction is enabled.

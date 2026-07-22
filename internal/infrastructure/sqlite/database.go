@@ -30,13 +30,14 @@ var (
 // Database owns the SQLite connection pool and readiness state.
 type Database struct {
 	db    *sql.DB
+	path  string
 	ready atomic.Bool
 }
 
 // Open validates a local database path and establishes a bounded pool. It does
 // not report readiness until Initialize succeeds.
 func Open(ctx context.Context, path string) (*Database, error) {
-	dsn, err := dataSourceName(path)
+	dsn, absolute, err := databasePathAndDSN(path)
 	if err != nil {
 		return nil, err
 	}
@@ -49,10 +50,14 @@ func Open(ctx context.Context, path string) (*Database, error) {
 	db.SetConnMaxLifetime(0)
 	db.SetConnMaxIdleTime(0)
 
-	database := &Database{db: db}
+	database := &Database{db: db, path: absolute}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, errors.New("connect to SQLite database")
+	}
+	if os.Chmod(absolute, 0o600) != nil {
+		db.Close()
+		return nil, errors.New("secure SQLite database permissions")
 	}
 	if err := database.validateConnection(ctx); err != nil {
 		db.Close()
@@ -69,7 +74,14 @@ func (d *Database) Close() error {
 // Initialize migrates when requested, validates the schema and database, then
 // transitions the store to ready.
 func (d *Database) Initialize(ctx context.Context, autoMigrate bool) error {
-	return d.initialize(ctx, embeddedMigrations, autoMigrate)
+	if err := d.initialize(ctx, embeddedMigrations, autoMigrate); err != nil {
+		return err
+	}
+	if err := d.synchronizeExactTerms(ctx); err != nil {
+		d.ready.Store(false)
+		return errors.New("synchronize exact search index")
+	}
+	return nil
 }
 
 // Ready performs the bounded operational check consumed by readiness
@@ -136,31 +148,39 @@ func (d *Database) validateConnection(ctx context.Context) error {
 }
 
 func dataSourceName(path string) (string, error) {
+	dsn, _, err := databasePathAndDSN(path)
+	return dsn, err
+}
+
+func databasePathAndDSN(path string) (string, string, error) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
-		return "", errors.New("database.path is required")
+		return "", "", errors.New("database.path is required")
 	}
 	if trimmed == ":memory:" || strings.HasPrefix(strings.ToLower(trimmed), "file:") {
-		return "", errors.New("database.path must be a local filesystem path")
+		return "", "", errors.New("database.path must be a local filesystem path")
 	}
 	if runtime.GOOS == "windows" && (strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//")) {
-		return "", errors.New("database.path must use a local filesystem")
+		return "", "", errors.New("database.path must use a local filesystem")
 	}
 	absolute, err := filepath.Abs(filepath.Clean(trimmed))
 	if err != nil {
-		return "", errors.New("database.path is invalid")
+		return "", "", errors.New("database.path is invalid")
 	}
-	parentInfo, err := os.Stat(filepath.Dir(absolute))
+	parentInfo, err := os.Lstat(filepath.Dir(absolute))
 	if err != nil || !parentInfo.IsDir() {
-		return "", errors.New("database.path parent directory must exist")
+		return "", "", errors.New("database.path parent directory must exist")
+	}
+	if parentInfo.Mode()&os.ModeSymlink != 0 {
+		return "", "", errors.New("database.path parent directory must not be a symlink")
 	}
 	if err := validateLocalFilesystem(filepath.Dir(absolute)); err != nil {
-		return "", err
+		return "", "", err
 	}
-	if info, err := os.Stat(absolute); err == nil && info.IsDir() {
-		return "", errors.New("database.path must identify a file")
+	if info, err := os.Lstat(absolute); err == nil && (!info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
+		return "", "", errors.New("database.path must identify a regular non-symlink file")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", errors.New("database.path cannot be inspected")
+		return "", "", errors.New("database.path cannot be inspected")
 	}
 
 	urlPath := filepath.ToSlash(absolute)
@@ -174,6 +194,7 @@ func dataSourceName(path string) (string, error) {
 	query.Add("_pragma", "journal_mode(WAL)")
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMilliseconds))
 	query.Add("_pragma", "synchronous(FULL)")
+	query.Add("_pragma", "secure_delete(ON)")
 	databaseURL.RawQuery = query.Encode()
-	return databaseURL.String(), nil
+	return databaseURL.String(), absolute, nil
 }

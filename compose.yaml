@@ -6,6 +6,8 @@ services:
     environment:
       MEMORY_SERVER_ADDRESS: 0.0.0.0:8080
       MEMORY_DATABASE_PATH: /data/memory.db
+      # Loopback-only HTTP evaluation. Use true behind an HTTPS reverse proxy.
+      MEMORY_ADMIN_SECURE_COOKIES: "false"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

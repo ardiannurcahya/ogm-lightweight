@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
 )
 
 func TestWithinTxCommitsOrRollsBack(t *testing.T) {
@@ -34,6 +37,33 @@ func TestWithinTxCommitsOrRollsBack(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("transaction probe count = %d, want 1", count)
+	}
+}
+
+func TestEntitySplitFailureRollsBackAllResolutionWrites(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 23, 1, 0, 0, 0, time.UTC)
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO users(id, email, password_hash, is_admin, created_at) VALUES ('user', 'rollback@example.test', 'hash', 1, ?); INSERT INTO projects(id, name, created_by, created_at) VALUES ('project', 'rollback', 'user', ?); INSERT INTO entities(project_id, id, type, canonical_key, normalized_key, display_name, attributes_json, status, valid_from, created_at, ontology_type) VALUES ('project', 'source', 'repository', 'repository:source', 'repository:source', 'source', '{}', 'active', ?, ?, 'repository'); INSERT INTO entity_versions(project_id, entity_id, version, canonical_key, normalized_key, display_name, attributes_json, status, valid_from, created_at) VALUES ('project', 'source', 1, 'repository:source', 'repository:source', 'source', '{}', 'active', ?, ?)`, timestamp(now), timestamp(now), timestamp(now), timestamp(now), timestamp(now), timestamp(now)); err != nil {
+		t.Fatal(err)
+	}
+	event := domain.AuditEvent{ProjectID: "project", ActorType: "user", ActorID: "user", Action: "entity.split", TargetType: "entity", TargetID: "source", OccurredAt: now.Add(time.Minute)}
+	err := database.ApplyEntityFeedback(ctx, "project", domain.EntityFeedbackRequest{Action: "split", SourceEntityID: "source", Split: &domain.EntitySplitRequest{Type: "repository", CanonicalKey: "repository:separated", DisplayName: "separated", Aliases: []string{"missing-alias"}}}, event)
+	if err == nil {
+		t.Fatal("ApplyEntityFeedback() error = nil")
+	}
+	for table, predicate := range map[string]string{
+		"entities":                   `id LIKE '%-split'`,
+		"entity_resolution_events":   `action = 'split'`,
+		"entity_resolution_rewrites": `1 = 1`,
+	} {
+		var count int
+		if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE project_id = 'project' AND `+predicate).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("%s retained %d rows after rollback", table, count)
+		}
 	}
 }
 

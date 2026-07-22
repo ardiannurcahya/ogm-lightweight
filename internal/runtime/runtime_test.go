@@ -69,7 +69,7 @@ func TestMigrateInitializesDatabaseWhenAutomaticMigrationIsDisabled(t *testing.T
 	}
 }
 
-func TestRunServesNotReadyWhileExplicitMigrationIsPending(t *testing.T) {
+func TestRunServesNotReadyAndRefusesMigrationWhileActive(t *testing.T) {
 	address := unusedLocalAddress(t)
 	cfg := config.Default()
 	cfg.Server.Address = address
@@ -102,19 +102,9 @@ func TestRunServesNotReadyWhileExplicitMigrationIsPending(t *testing.T) {
 		cancel()
 		t.Fatalf("GET /health status = %d, want 200", healthResponse.StatusCode)
 	}
-	if err := Migrate(context.Background(), cfg, logger); err != nil {
+	if err := Migrate(context.Background(), cfg, logger); err == nil {
 		cancel()
-		t.Fatalf("Migrate() error = %v", err)
-	}
-	response, err = http.Get("http://" + address + "/ready")
-	if err != nil {
-		cancel()
-		t.Fatalf("GET /ready after migration error = %v", err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		cancel()
-		t.Fatalf("GET /ready after migration status = %d, want 200", response.StatusCode)
+		t.Fatal("Migrate() succeeded while service held a shared lock")
 	}
 	cancel()
 	if err := <-result; err != nil {

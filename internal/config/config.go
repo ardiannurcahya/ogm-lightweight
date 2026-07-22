@@ -33,6 +33,11 @@ var environmentKeys = []string{
 	"MEMORY_SERVER_IDLE_TIMEOUT",
 	"MEMORY_SERVER_REQUEST_TIMEOUT",
 	"MEMORY_SERVER_SHUTDOWN_TIMEOUT",
+	"MEMORY_ADMIN_SECURE_COOKIES",
+	"MEMORY_MCP_ALLOWED_ORIGINS",
+	"MEMORY_MCP_SESSION_TTL",
+	"MEMORY_MCP_MAX_SESSIONS",
+	"MEMORY_MCP_MAX_BATCH_SIZE",
 	"MEMORY_DATABASE_PATH",
 	"MEMORY_DATABASE_AUTO_MIGRATE",
 	"MEMORY_LOG_LEVEL",
@@ -50,16 +55,26 @@ var environmentKeys = []string{
 	"MEMORY_EXTRACTION_TIMEOUT",
 	"MEMORY_EXTRACTION_RETRIES",
 	"MEMORY_EXTRACTION_CONCURRENCY",
+	"MEMORY_EXTRACTION_ALLOW_PRIVATE_HTTP",
 }
 
 // Config is the validated deployment configuration.
 type Config struct {
 	Server     ServerConfig
+	MCP        MCPConfig
 	Database   DatabaseConfig
 	Log        LogConfig
 	Token      TokenConfig
 	RateLimit  RateLimitConfig
 	Extraction ExtractionConfig
+	Admin      AdminConfig
+}
+
+type MCPConfig struct {
+	AllowedOrigins []string
+	SessionTTL     time.Duration
+	MaxSessions    int
+	MaxBatchSize   int
 }
 
 type ServerConfig struct {
@@ -79,6 +94,10 @@ type DatabaseConfig struct {
 	AutoMigrate bool
 }
 
+type AdminConfig struct {
+	SecureCookies bool
+}
+
 type LogConfig struct {
 	Level string
 }
@@ -96,14 +115,15 @@ type RateLimitConfig struct {
 }
 
 type ExtractionConfig struct {
-	Enabled     bool
-	Provider    string
-	BaseURL     string
-	APIKey      string
-	Model       string
-	Timeout     time.Duration
-	Retries     int
-	Concurrency int
+	Enabled          bool
+	Provider         string
+	BaseURL          string
+	APIKey           string
+	Model            string
+	Timeout          time.Duration
+	Retries          int
+	Concurrency      int
+	AllowPrivateHTTP bool
 }
 
 // Default returns a local, SQLite-first configuration. Extraction remains off.
@@ -120,6 +140,7 @@ func Default() Config {
 			RequestTimeout:    30 * time.Second,
 			ShutdownTimeout:   15 * time.Second,
 		},
+		MCP:      MCPConfig{SessionTTL: 30 * time.Minute, MaxSessions: 1000, MaxBatchSize: 20},
 		Database: DatabaseConfig{Path: defaultDatabasePath, AutoMigrate: true},
 		Log:      LogConfig{Level: "info"},
 		Token: TokenConfig{
@@ -138,6 +159,7 @@ func Default() Config {
 			Retries:     2,
 			Concurrency: 2,
 		},
+		Admin: AdminConfig{SecureCookies: false},
 	}
 }
 
@@ -185,6 +207,9 @@ func (c Config) Validate() error {
 	if !validListenHost(host) {
 		return errors.New("server.address host must be empty, an IP address, or a valid hostname")
 	}
+	if !c.Admin.SecureCookies && !isLoopbackHost(host) {
+		return errors.New("admin.secure_cookies must be true when server.address is not loopback")
+	}
 	if c.Server.MaxHeaderBytes <= 0 {
 		return errors.New("server.max_header_bytes must be greater than zero")
 	}
@@ -208,6 +233,20 @@ func (c Config) Validate() error {
 	}
 	if c.Server.WriteTimeout-c.Server.RequestTimeout < time.Second {
 		return errors.New("server.write_timeout must exceed server.request_timeout by at least one second")
+	}
+	if c.MCP.SessionTTL <= 0 || c.MCP.SessionTTL > 24*time.Hour {
+		return errors.New("mcp.session_ttl must be between zero and 24 hours")
+	}
+	if c.MCP.MaxSessions <= 0 || c.MCP.MaxSessions > 100000 {
+		return errors.New("mcp.max_sessions is out of range")
+	}
+	if c.MCP.MaxBatchSize <= 0 || c.MCP.MaxBatchSize > 100 {
+		return errors.New("mcp.max_batch_size is out of range")
+	}
+	for _, origin := range c.MCP.AllowedOrigins {
+		if !validOrigin(origin) {
+			return errors.New("mcp.allowed_origins must contain exact origins")
+		}
 	}
 	if strings.TrimSpace(c.Database.Path) == "" {
 		return errors.New("database.path is required")
@@ -248,8 +287,11 @@ func (c Config) Validate() error {
 		return errors.New("extraction.base_url is required when extraction is enabled")
 	}
 	parsedURL, err := url.Parse(c.Extraction.BaseURL)
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return errors.New("extraction.base_url must be an absolute HTTP or HTTPS URL")
+	if err != nil || parsedURL.Host == "" || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" || parsedURL.Path != "" && parsedURL.Path != "/" {
+		return errors.New("extraction.base_url must be an origin without userinfo, path, query, or fragment")
+	}
+	if parsedURL.Scheme != "https" && !(parsedURL.Scheme == "http" && c.Extraction.AllowPrivateHTTP) {
+		return errors.New("extraction.base_url must use HTTPS unless private HTTP development is explicitly enabled")
 	}
 	if strings.TrimSpace(c.Extraction.APIKey) == "" {
 		return errors.New("extraction.api_key is required when extraction is enabled")
@@ -260,11 +302,17 @@ func (c Config) Validate() error {
 	if c.Extraction.Timeout <= 0 {
 		return errors.New("extraction.timeout must be greater than zero")
 	}
-	if c.Extraction.Retries < 0 {
-		return errors.New("extraction.retries must not be negative")
+	if c.Extraction.Retries < 0 || c.Extraction.Retries > 3 {
+		return errors.New("extraction.retries must be between zero and three")
 	}
 	if c.Extraction.Concurrency <= 0 {
 		return errors.New("extraction.concurrency must be greater than zero")
+	}
+	if c.Extraction.Concurrency > 32 {
+		return errors.New("extraction.concurrency must not exceed 32")
+	}
+	if c.Extraction.Timeout > 5*time.Minute {
+		return errors.New("extraction.timeout must not exceed five minutes")
 	}
 	return nil
 }
@@ -285,11 +333,24 @@ func SlogLevel(level string) slog.Level {
 
 type fileConfig struct {
 	Server     *fileServerConfig     `json:"server"`
+	MCP        *fileMCPConfig        `json:"mcp"`
 	Database   *fileDatabaseConfig   `json:"database"`
 	Log        *fileLogConfig        `json:"log"`
 	Token      *fileTokenConfig      `json:"token"`
 	RateLimit  *fileRateLimitConfig  `json:"rate_limit"`
 	Extraction *fileExtractionConfig `json:"extraction"`
+	Admin      *fileAdminConfig      `json:"admin"`
+}
+
+type fileAdminConfig struct {
+	SecureCookies *bool `json:"secure_cookies"`
+}
+
+type fileMCPConfig struct {
+	AllowedOrigins *[]string `json:"allowed_origins"`
+	SessionTTL     *string   `json:"session_ttl"`
+	MaxSessions    *int      `json:"max_sessions"`
+	MaxBatchSize   *int      `json:"max_batch_size"`
 }
 
 type fileServerConfig struct {
@@ -326,14 +387,15 @@ type fileRateLimitConfig struct {
 }
 
 type fileExtractionConfig struct {
-	Enabled     *bool   `json:"enabled"`
-	Provider    *string `json:"provider"`
-	BaseURL     *string `json:"base_url"`
-	APIKey      *string `json:"api_key"`
-	Model       *string `json:"model"`
-	Timeout     *string `json:"timeout"`
-	Retries     *int    `json:"retries"`
-	Concurrency *int    `json:"concurrency"`
+	Enabled          *bool   `json:"enabled"`
+	Provider         *string `json:"provider"`
+	BaseURL          *string `json:"base_url"`
+	APIKey           *string `json:"api_key"`
+	Model            *string `json:"model"`
+	Timeout          *string `json:"timeout"`
+	Retries          *int    `json:"retries"`
+	Concurrency      *int    `json:"concurrency"`
+	AllowPrivateHTTP *bool   `json:"allow_private_http"`
 }
 
 func applyFile(cfg *Config, filePath string) error {
@@ -424,6 +486,14 @@ func validListenHost(host string) bool {
 	return true
 }
 
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func ensureEOF(decoder *json.Decoder) error {
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -433,6 +503,27 @@ func ensureEOF(decoder *json.Decoder) error {
 }
 
 func (f fileConfig) apply(cfg *Config) error {
+	if f.Admin != nil && f.Admin.SecureCookies != nil {
+		cfg.Admin.SecureCookies = *f.Admin.SecureCookies
+	}
+	if f.MCP != nil {
+		if f.MCP.AllowedOrigins != nil {
+			cfg.MCP.AllowedOrigins = append([]string(nil), (*f.MCP.AllowedOrigins)...)
+		}
+		if f.MCP.SessionTTL != nil {
+			value, err := parseDuration("mcp.session_ttl", *f.MCP.SessionTTL)
+			if err != nil {
+				return err
+			}
+			cfg.MCP.SessionTTL = value
+		}
+		if f.MCP.MaxSessions != nil {
+			cfg.MCP.MaxSessions = *f.MCP.MaxSessions
+		}
+		if f.MCP.MaxBatchSize != nil {
+			cfg.MCP.MaxBatchSize = *f.MCP.MaxBatchSize
+		}
+	}
 	if f.Server != nil {
 		if f.Server.Address != nil {
 			cfg.Server.Address = *f.Server.Address
@@ -533,6 +624,9 @@ func (f fileConfig) apply(cfg *Config) error {
 		if f.Extraction.Concurrency != nil {
 			cfg.Extraction.Concurrency = *f.Extraction.Concurrency
 		}
+		if f.Extraction.AllowPrivateHTTP != nil {
+			cfg.Extraction.AllowPrivateHTTP = *f.Extraction.AllowPrivateHTTP
+		}
 	}
 	return nil
 }
@@ -547,6 +641,18 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	applyString(lookup, "MEMORY_EXTRACTION_BASE_URL", &cfg.Extraction.BaseURL)
 	applyString(lookup, "MEMORY_EXTRACTION_API_KEY", &cfg.Extraction.APIKey)
 	applyString(lookup, "MEMORY_EXTRACTION_MODEL", &cfg.Extraction.Model)
+	if value, ok := lookup("MEMORY_MCP_ALLOWED_ORIGINS"); ok {
+		cfg.MCP.AllowedOrigins = strings.Split(value, ",")
+	}
+	if err := applyDuration(lookup, "MEMORY_MCP_SESSION_TTL", &cfg.MCP.SessionTTL); err != nil {
+		return err
+	}
+	if err := applyInt(lookup, "MEMORY_MCP_MAX_SESSIONS", &cfg.MCP.MaxSessions); err != nil {
+		return err
+	}
+	if err := applyInt(lookup, "MEMORY_MCP_MAX_BATCH_SIZE", &cfg.MCP.MaxBatchSize); err != nil {
+		return err
+	}
 	if err := applyInt(lookup, "MEMORY_SERVER_MAX_HEADER_BYTES", &cfg.Server.MaxHeaderBytes); err != nil {
 		return err
 	}
@@ -581,6 +687,9 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	if err := applyBool(lookup, "MEMORY_DATABASE_AUTO_MIGRATE", &cfg.Database.AutoMigrate); err != nil {
 		return err
 	}
+	if err := applyBool(lookup, "MEMORY_ADMIN_SECURE_COOKIES", &cfg.Admin.SecureCookies); err != nil {
+		return err
+	}
 	if err := applyInt(lookup, "MEMORY_RATE_LIMIT_REQUESTS_PER_MINUTE", &cfg.RateLimit.RequestsPerMinute); err != nil {
 		return err
 	}
@@ -593,10 +702,25 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	if err := applyDuration(lookup, "MEMORY_EXTRACTION_TIMEOUT", &cfg.Extraction.Timeout); err != nil {
 		return err
 	}
+	if err := applyBool(lookup, "MEMORY_EXTRACTION_ALLOW_PRIVATE_HTTP", &cfg.Extraction.AllowPrivateHTTP); err != nil {
+		return err
+	}
 	if err := applyInt(lookup, "MEMORY_EXTRACTION_RETRIES", &cfg.Extraction.Retries); err != nil {
 		return err
 	}
 	return applyInt(lookup, "MEMORY_EXTRACTION_CONCURRENCY", &cfg.Extraction.Concurrency)
+}
+
+func validOrigin(value string) bool {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return false
+	}
+	if parsed.Port() == "" {
+		return true
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	return err == nil && port > 0 && port <= 65535
 }
 
 func applyString(lookup func(string) (string, bool), key string, target *string) {

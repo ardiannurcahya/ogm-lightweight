@@ -18,6 +18,9 @@ It describes only behavior implemented by the server executable.
   networking, and container problems.
 - [HTTP runtime contract](http-runtime.md): exact health, readiness, request ID,
   timeout, and error behavior.
+- The server-rendered `/admin` console provides secure-cookie login and minimal
+  project, membership, and one-time API-key administration. Use the native CLI
+  for database maintenance and project portability.
 
 ## Connect An Agent
 

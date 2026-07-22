@@ -22,9 +22,39 @@ func TestDefaultIsValidAndExtractionIsOptional(t *testing.T) {
 	if !cfg.Database.AutoMigrate {
 		t.Fatal("development database must auto-migrate by default")
 	}
+	if cfg.Admin.SecureCookies {
+		t.Fatal("loopback development cookies must default to HTTP-compatible")
+	}
 	if cfg.Server.MaxHeaderBytes <= 0 || cfg.Server.MaxBodyBytes <= 0 ||
 		cfg.Server.RequestTimeout <= 0 || cfg.Server.ShutdownTimeout <= 0 {
 		t.Fatal("HTTP safety defaults must be positive")
+	}
+}
+
+func TestAdminSecureCookiesDeploymentValidation(t *testing.T) {
+	for _, address := range []string{"0.0.0.0:8080", "[::]:8080", "service.example:8080"} {
+		cfg := Default()
+		cfg.Server.Address = address
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "admin.secure_cookies") {
+			t.Errorf("Validate() for %q error = %v, want secure-cookie requirement", address, err)
+		}
+		cfg.Admin.SecureCookies = true
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("secure Validate() for %q error = %v", address, err)
+		}
+	}
+}
+
+func TestAdminSecureCookiesFileAndEnvironmentPrecedence(t *testing.T) {
+	clearEnvironment(t)
+	path := writeConfig(t, `{"admin":{"secure_cookies":true},"server":{"address":"service.example:8080"}}`)
+	cfg, err := Load(path)
+	if err != nil || !cfg.Admin.SecureCookies {
+		t.Fatalf("file secure cookies = %v, error = %v", cfg.Admin.SecureCookies, err)
+	}
+	t.Setenv("MEMORY_ADMIN_SECURE_COOKIES", "false")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "admin.secure_cookies") {
+		t.Fatalf("insecure external override error = %v", err)
 	}
 }
 
@@ -107,6 +137,22 @@ func TestValidateRejectsInvalidHTTPSetting(t *testing.T) {
 	cfg.Server.WriteTimeout = cfg.Server.RequestTimeout
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "server.write_timeout") {
 		t.Fatalf("Validate() error = %v, want write/request timeout relationship validation", err)
+	}
+}
+
+func TestMCPConfigurationAndOrigins(t *testing.T) {
+	clearEnvironment(t)
+	path := writeConfig(t, `{"mcp":{"allowed_origins":["https://agent.example:8443"],"session_ttl":"5m","max_sessions":12,"max_batch_size":4}}`)
+	cfg, err := Load(path)
+	if err != nil || cfg.MCP.SessionTTL != 5*time.Minute || cfg.MCP.MaxSessions != 12 || cfg.MCP.MaxBatchSize != 4 {
+		t.Fatalf("MCP config = %+v, error = %v", cfg.MCP, err)
+	}
+	for _, origin := range []string{"https://agent.example/path", "ftp://agent.example", "https://agent.example:70000", "https://user@agent.example"} {
+		cfg := Default()
+		cfg.MCP.AllowedOrigins = []string{origin}
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("origin %q was accepted", origin)
+		}
 	}
 }
 
@@ -245,7 +291,7 @@ func TestLoadRejectsInvalidEnvironmentWithoutValue(t *testing.T) {
 	clearEnvironment(t)
 	secret := "provider-secret-that-must-not-appear"
 	t.Setenv("MEMORY_EXTRACTION_ENABLED", "true")
-	t.Setenv("MEMORY_EXTRACTION_BASE_URL", "https://provider.example/v1")
+	t.Setenv("MEMORY_EXTRACTION_BASE_URL", "https://provider.example")
 	t.Setenv("MEMORY_EXTRACTION_API_KEY", secret)
 	t.Setenv("MEMORY_EXTRACTION_MODEL", "")
 
