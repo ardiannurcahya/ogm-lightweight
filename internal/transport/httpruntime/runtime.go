@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ardiana5gca/ogm-lightweight/internal/domain"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
 )
 
 const RequestIDHeader = "X-Request-ID"

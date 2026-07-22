@@ -12,9 +12,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ardiana5gca/ogm-lightweight/internal/config"
-	storesqlite "github.com/ardiana5gca/ogm-lightweight/internal/infrastructure/sqlite"
-	"github.com/ardiana5gca/ogm-lightweight/internal/transport/httpruntime"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/config"
+	storesqlite "github.com/ardiannurcahya/ogm-lightweight/internal/infrastructure/sqlite"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/transport/httpruntime"
 )
 
 // Run keeps the single-binary process alive until cancellation. HTTP and

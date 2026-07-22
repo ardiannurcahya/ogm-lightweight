@@ -1,4 +1,4 @@
-name: Build device binaries
+name: Build prebuilt binaries
 
 on:
   workflow_dispatch:
@@ -61,11 +61,13 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+
       - name: Build and package
         id: package
         shell: bash
@@ -80,6 +82,7 @@ jobs:
           mkdir -p "dist/${package}"
           go build -trimpath -ldflags="-s -w" -o "dist/${package}/ogm-lightweight${{ matrix.extension }}" ./cmd/server
           cp README.md config.example.json "dist/${package}/"
+          cp -R docs "dist/${package}/docs"
           if [[ "${{ matrix.archive }}" == "zip" ]]; then
             (cd dist && zip -r "${package}.zip" "${package}")
             artifact="dist/${package}.zip"
@@ -89,6 +92,7 @@ jobs:
           fi
           echo "name=${package}" >> "$GITHUB_OUTPUT"
           echo "path=${artifact}" >> "$GITHUB_OUTPUT"
+
       - name: Upload binary archive
         uses: actions/upload-artifact@v4
         with:
@@ -108,6 +112,7 @@ jobs:
           pattern: ogm-lightweight-*
           path: dist
           merge-multiple: true
+
       - name: Generate SHA-256 checksums
         working-directory: dist
         run: sha256sum ogm-lightweight-* > SHA256SUMS

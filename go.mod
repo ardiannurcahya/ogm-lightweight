@@ -1,4 +1,4 @@
-module github.com/ardiana5gca/ogm-lightweight
+module github.com/ardiannurcahya/ogm-lightweight
 
 go 1.26
 

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ardiana5gca/ogm-lightweight/internal/config"
-	"github.com/ardiana5gca/ogm-lightweight/internal/transport/httpruntime"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/config"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/transport/httpruntime"
 )
 
 func TestRunStopsOnCancellationWithoutLoggingSecrets(t *testing.T) {

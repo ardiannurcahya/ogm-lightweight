@@ -9,8 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/ardiana5gca/ogm-lightweight/internal/config"
-	serverruntime "github.com/ardiana5gca/ogm-lightweight/internal/runtime"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/config"
+	serverruntime "github.com/ardiannurcahya/ogm-lightweight/internal/runtime"
 )
 
 func main() {

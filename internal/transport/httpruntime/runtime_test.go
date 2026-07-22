@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ardiana5gca/ogm-lightweight/internal/domain"
-	storesqlite "github.com/ardiana5gca/ogm-lightweight/internal/infrastructure/sqlite"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
+	storesqlite "github.com/ardiannurcahya/ogm-lightweight/internal/infrastructure/sqlite"
 )
 
 func TestHealthAndReadiness(t *testing.T) {
