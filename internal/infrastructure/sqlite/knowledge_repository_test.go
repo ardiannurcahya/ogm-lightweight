@@ -22,7 +22,7 @@ func TestExtractionPersistenceUsesAPICanonicalRepositoryKey(t *testing.T) {
 	}
 	record := domain.ExtractionRecord{ID: "canonical-run", ProjectID: memory.ProjectID, MemoryID: memory.ID, Provider: "test", Model: "test", PromptVersion: "1", SchemaVersion: "1", MemoryVersion: 1, IdempotencyKey: "canonical", ResultHash: strings.Repeat("b", 64), CreatedAt: now}
 	remote := "repository:git@GitHub.com:Owner/Repo.git/"
-	result := domain.ExtractionResult{Entities: []domain.ExtractedEntity{{Ref: "repo", Type: "repository", Name: remote}}, Relations: []domain.ExtractedRelation{}, Traits: []domain.ExtractedTrait{}}
+	result := domain.ExtractionResult{Entities: []domain.ExtractedEntity{{Ref: "repo", Type: "repository", Name: remote, Aliases: []string{"repo alias"}}}, Relations: []domain.ExtractedRelation{}, Traits: []domain.ExtractedTrait{}}
 	event := domain.AuditEvent{ProjectID: memory.ProjectID, ActorType: "system", Action: "memory.extract", TargetType: "memory", TargetID: memory.ID, OccurredAt: now}
 	if err := database.PersistExtraction(ctx, memory.ProjectID, memory, record, result, event); err != nil {
 		t.Fatal(err)
@@ -34,6 +34,97 @@ func TestExtractionPersistenceUsesAPICanonicalRepositoryKey(t *testing.T) {
 	want := application.CanonicalEntityKey("repository", remote, "", "", "")
 	if stored != want || stored != "repository:github.com/owner/repo" {
 		t.Fatalf("persisted canonical key = %q, API key = %q", stored, want)
+	}
+	recalled, err := database.Recall(ctx, domain.RecallQuery{ProjectID: memory.ProjectID, EntityKey: "repo alias", AsOf: now.Add(time.Second), Limit: 10})
+	if err != nil || len(recalled) != 1 || recalled[0].MemoryID != memory.ID {
+		t.Fatalf("recall by extracted alias = %+v, %v", recalled, err)
+	}
+}
+
+func TestExtractionSkipsDuplicateRelations(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	seedKnowledgeProject(t, database, "duplicate-project", now)
+	memory := domain.Memory{ID: "duplicate-memory", ProjectID: "duplicate-project"}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO memories(id, project_id, type, content_json, content_hash, confidence, status, version, root_id, created_at, updated_at, created_by_type) VALUES (?, ?, 'custom', '{}', ?, .5, 'active', 1, ?, ?, ?, 'test')`, memory.ID, memory.ProjectID, strings.Repeat("d", 64), memory.ID, timestamp(now), timestamp(now)); err != nil {
+		t.Fatal(err)
+	}
+	result := domain.ExtractionResult{
+		Entities: []domain.ExtractedEntity{{Ref: "a", Type: "repository", Name: "a"}, {Ref: "b", Type: "repository", Name: "b"}},
+		Relations: []domain.ExtractedRelation{
+			{SourceRef: "a", TargetRef: "b", Predicate: "depends_on", Confidence: .8},
+			{SourceRef: "a", TargetRef: "b", Predicate: "depends_on", Confidence: .8},
+		},
+	}
+	record := domain.ExtractionRecord{ID: "duplicate-run", ProjectID: memory.ProjectID, MemoryID: memory.ID, Provider: "test", Model: "test", PromptVersion: "1", SchemaVersion: "1", MemoryVersion: 1, IdempotencyKey: "duplicate", ResultHash: strings.Repeat("e", 64), CreatedAt: now}
+	event := domain.AuditEvent{ProjectID: memory.ProjectID, ActorType: "system", Action: "memory.extract", TargetType: "memory", TargetID: memory.ID, OccurredAt: now}
+	if err := database.PersistExtraction(ctx, memory.ProjectID, memory, record, result, event); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM graph_relations WHERE project_id = ?`, memory.ProjectID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("relation count = %d, error = %v", count, err)
+	}
+}
+
+func TestProjectHoldBlocksGraphAndExtractionMutations(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	seedKnowledgeProject(t, database, "held-project", now)
+	for _, entity := range []domain.Entity{
+		{ID: "held-a", ProjectID: "held-project", Type: "repository", CanonicalKey: "a", DisplayName: "a", Attributes: []byte(`{}`), Status: "active", ValidFrom: now, CreatedAt: now},
+		{ID: "held-b", ProjectID: "held-project", Type: "repository", CanonicalKey: "b", DisplayName: "b", Attributes: []byte(`{}`), Status: "active", ValidFrom: now, CreatedAt: now},
+	} {
+		if _, err := database.UpsertEntity(ctx, entity.ProjectID, entity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memory := domain.Memory{ID: "held-memory", ProjectID: "held-project"}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO memories(id, project_id, type, content_json, content_hash, confidence, status, version, root_id, created_at, updated_at, created_by_type) VALUES (?, ?, 'custom', '{}', ?, .5, 'active', 1, ?, ?, ?, 'test')`, memory.ID, memory.ProjectID, strings.Repeat("f", 64), memory.ID, timestamp(now), timestamp(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateLegalHold(ctx, memory.ProjectID, "project", memory.ProjectID, "preserve", memory.ProjectID+"-user"); err != nil {
+		t.Fatal(err)
+	}
+	relation := domain.Relation{ID: "held-relation", ProjectID: memory.ProjectID, SourceEntityID: "held-a", TargetEntityID: "held-b", Predicate: "depends_on", Status: "active", Confidence: .8, ValidFrom: now, CreatedAt: now}
+	if _, err := database.CreateRelation(ctx, memory.ProjectID, relation, nil); repositoryErrorCode(err) != domain.ErrorFailedPrecondition {
+		t.Fatalf("held relation error = %v", err)
+	}
+	if err := database.LinkMemoryEntity(ctx, memory.ProjectID, memory.ID, "held-a", "context", ""); repositoryErrorCode(err) != domain.ErrorFailedPrecondition {
+		t.Fatalf("held link error = %v", err)
+	}
+	record := domain.ExtractionRecord{ID: "held-run", ProjectID: memory.ProjectID, MemoryID: memory.ID, Provider: "test", Model: "test", PromptVersion: "1", SchemaVersion: "1", MemoryVersion: 1, IdempotencyKey: "held", ResultHash: strings.Repeat("1", 64), CreatedAt: now}
+	event := domain.AuditEvent{ProjectID: memory.ProjectID, ActorType: "system", Action: "memory.extract", TargetType: "memory", TargetID: memory.ID, OccurredAt: now}
+	if err := database.PersistExtraction(ctx, memory.ProjectID, memory, record, domain.ExtractionResult{}, event); repositoryErrorCode(err) != domain.ErrorFailedPrecondition {
+		t.Fatalf("held extraction error = %v", err)
+	}
+}
+
+func TestMemoryHoldBlocksRelationEvidence(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	seedKnowledgeProject(t, database, "evidence-project", now)
+	for _, entity := range []domain.Entity{
+		{ID: "evidence-a", ProjectID: "evidence-project", Type: "repository", CanonicalKey: "a", DisplayName: "a", Attributes: []byte(`{}`), Status: "active", ValidFrom: now, CreatedAt: now},
+		{ID: "evidence-b", ProjectID: "evidence-project", Type: "repository", CanonicalKey: "b", DisplayName: "b", Attributes: []byte(`{}`), Status: "active", ValidFrom: now, CreatedAt: now},
+	} {
+		if _, err := database.UpsertEntity(ctx, entity.ProjectID, entity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO memories(id, project_id, type, content_json, content_hash, confidence, status, version, root_id, created_at, updated_at, created_by_type) VALUES ('evidence-memory', 'evidence-project', 'custom', '{}', ?, .5, 'active', 1, 'evidence-memory', ?, ?, 'test')`, strings.Repeat("2", 64), timestamp(now), timestamp(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateLegalHold(ctx, "evidence-project", "memory", "evidence-memory", "preserve", "evidence-project-user"); err != nil {
+		t.Fatal(err)
+	}
+	relation := domain.Relation{ID: "evidence-relation", ProjectID: "evidence-project", SourceEntityID: "evidence-a", TargetEntityID: "evidence-b", Predicate: "depends_on", Status: "active", Confidence: .8, ValidFrom: now, CreatedAt: now}
+	evidence := []domain.Evidence{{ID: "held-evidence", SourceType: "memory", SourceID: "evidence-memory", CreatedAt: now}}
+	if _, err := database.CreateRelation(ctx, relation.ProjectID, relation, evidence); repositoryErrorCode(err) != domain.ErrorFailedPrecondition {
+		t.Fatalf("held evidence relation error = %v", err)
 	}
 }
 

@@ -631,7 +631,7 @@ func (d *Database) ReleaseLegalHold(ctx context.Context, projectID, holdID, acto
 		}
 		changed, _ := result.RowsAffected()
 		if changed != 1 {
-			return errors.New("active legal hold not found")
+			return domain.NewError(domain.ErrorNotFound, errors.New("active legal hold not found"))
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO audit_events(project_id,actor_type,actor_id,action,target_type,target_id,occurred_at) VALUES (?,'user',?,'legal_hold.release','legal_hold',?,?)`, projectID, actorID, holdID, now)
 		return err

@@ -150,6 +150,10 @@ func TestRecallExactFTSGraphImmediateRebuildRankingInactiveAndSecrets(t *testing
 	if err := service.LinkMemoryEntity(context.Background(), owner, project.ID, first.ID, entity.ID, "context", ""); err != nil {
 		t.Fatal(err)
 	}
+	exactResults, err := service.Recall(context.Background(), owner, domain.RecallQuery{ProjectID: project.ID, Exact: map[string]string{"repository": "ogm", "file": "graph.go"}, Limit: 10})
+	if err != nil || len(exactResults) != 1 || exactResults[0].MemoryID != first.ID {
+		t.Fatalf("multi-filter exact recall = %+v, %v", exactResults, err)
+	}
 	results, err := service.Recall(context.Background(), owner, domain.RecallQuery{ProjectID: project.ID, Text: "deterministic sqlite busy fix", Exact: map[string]string{"repository": "ogm"}, EntityKey: "ogm-lightweight", Limit: 10})
 	if err != nil || len(results) != 2 || results[0].MemoryID != first.ID || results[0].RootCause != "writer contention" || results[0].Solution != "bounded retry" || len(results[0].ProvenanceIDs) == 0 || results[0].Score.Exact == 0 || results[0].Score.FTS == 0 || results[0].Score.Graph == 0 {
 		t.Fatalf("Recall() = %+v, %v", results, err)

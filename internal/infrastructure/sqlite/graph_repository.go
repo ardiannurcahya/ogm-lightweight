@@ -91,6 +91,15 @@ func (d *Database) CreateRelation(ctx context.Context, authorizedProjectID strin
 				return domain.NewError(domain.ErrorNotFound, errors.New("entity not found"))
 			}
 		}
+		memoryEvidence := make([]string, 0, len(evidence))
+		for _, item := range evidence {
+			if item.SourceType == "memory" {
+				memoryEvidence = append(memoryEvidence, item.SourceID)
+			}
+		}
+		if err := rejectHeldMutation(ctx, tx, authorizedProjectID, memoryEvidence, []string{relation.SourceEntityID, relation.TargetEntityID}); err != nil {
+			return err
+		}
 		legacy := relation.Predicate
 		switch legacy {
 		case "contains", "defines", "depends_on", "imports", "calls", "tests", "fails_with", "related_to":
@@ -126,19 +135,17 @@ func (d *Database) CreateRelation(ctx context.Context, authorizedProjectID strin
 
 func (d *Database) LinkMemoryEntity(ctx context.Context, authorizedProjectID, memoryID, entityID, role, evidenceID string) error {
 	err := d.WithinTx(ctx, func(tx *sql.Tx) error {
-		var existing int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM memory_entity_links WHERE project_id=? AND memory_id=? AND entity_id=? AND role=?`, authorizedProjectID, memoryID, entityID, role).Scan(&existing); err != nil {
+		if err := rejectHeldMutation(ctx, tx, authorizedProjectID, []string{memoryID}, []string{entityID}); err != nil {
 			return err
-		}
-		if existing != 0 {
-			if err := rejectHeldMutation(ctx, tx, authorizedProjectID, []string{memoryID}, []string{entityID}); err != nil {
-				return err
-			}
 		}
 		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO memory_entity_links(project_id, memory_id, entity_id, role, evidence_id) VALUES (?, ?, ?, ?, ?)`, authorizedProjectID, memoryID, entityID, role, nullString(evidenceID))
 		return err
 	})
 	if err != nil {
+		var domainError *domain.Error
+		if errors.As(err, &domainError) {
+			return err
+		}
 		if isConstraint(err) {
 			return domain.NewError(domain.ErrorNotFound, errors.New("memory, entity, or evidence not found"))
 		}
@@ -153,7 +160,10 @@ type traversalState struct {
 	relations []domain.Relation
 }
 
-type recallCandidate struct{ exact, fts, graph float64 }
+type recallCandidate struct {
+	exact, fts, graph float64
+	exactMatches      int
+}
 type rankedRecallCandidate struct {
 	id          string
 	signals     *recallCandidate
@@ -237,7 +247,9 @@ func (d *Database) Recall(ctx context.Context, query domain.RecallQuery) ([]doma
 				rows.Close()
 				return nil, err
 			}
-			ensureCandidate(candidates, id).exact += 4
+			candidate := ensureCandidate(candidates, id)
+			candidate.exact += 4
+			candidate.exactMatches++
 		}
 		rows.Close()
 	}
@@ -290,6 +302,9 @@ func (d *Database) Recall(ctx context.Context, query domain.RecallQuery) ([]doma
 	}
 	precap := make([]rankedRecallCandidate, 0, len(candidates))
 	for id, signals := range candidates {
+		if len(query.Exact) != 0 && signals.exactMatches != len(query.Exact) {
+			continue
+		}
 		precap = append(precap, rankedRecallCandidate{id: id, signals: signals, preliminary: signals.exact + signals.fts + signals.graph})
 	}
 	sort.Slice(precap, func(i, j int) bool {

@@ -128,6 +128,9 @@ func TestProjectAuthorizationIsExplicitAndNonLeaking(t *testing.T) {
 	if err := service.SetMembership(ctx, adminPrincipal, first.ID, member.ID, "viewer"); err != nil {
 		t.Fatal(err)
 	}
+	if err := service.SetMembership(ctx, adminPrincipal, first.ID, "missing-user", "viewer"); errorCode(err) != domain.ErrorNotFound {
+		t.Fatalf("missing membership user error = %v", err)
+	}
 	if _, err := service.AuthorizeProject(ctx, memberPrincipal, first.ID, domain.ActionRead); err != nil {
 		t.Fatalf("viewer read error = %v", err)
 	}

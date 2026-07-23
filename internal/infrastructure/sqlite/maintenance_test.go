@@ -310,7 +310,20 @@ func TestLegalHoldValidatesProjectAndBlocksHardDelete(t *testing.T) {
 	if _, err := database.CreateLegalHold(ctx, "p", "memory", "m", "preserve", "u"); err != nil {
 		t.Fatal(err)
 	}
-	err := database.HardDeleteMemory(ctx, "p", "m", domain.AuditEvent{ProjectID: "p", ActorType: "user", ActorID: "u", Action: "memory.hard_delete", TargetType: "memory", TargetID: "m", OccurredAt: time.Now()})
+	holds, err := database.ListLegalHolds(ctx, "p")
+	if err != nil || len(holds) != 1 {
+		t.Fatalf("holds = %+v, error = %v", holds, err)
+	}
+	if err := database.ReleaseLegalHold(ctx, "p", holds[0].ID, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.ReleaseLegalHold(ctx, "p", holds[0].ID, "u"); repositoryErrorCode(err) != domain.ErrorNotFound {
+		t.Fatalf("repeated release error = %v", err)
+	}
+	if _, err := database.CreateLegalHold(ctx, "p", "memory", "m", "preserve again", "u"); err != nil {
+		t.Fatal(err)
+	}
+	err = database.HardDeleteMemory(ctx, "p", "m", domain.AuditEvent{ProjectID: "p", ActorType: "user", ActorID: "u", Action: "memory.hard_delete", TargetType: "memory", TargetID: "m", OccurredAt: time.Now()})
 	if err == nil {
 		t.Fatal("held memory hard deleted")
 	}

@@ -462,6 +462,9 @@ func (d *Database) PersistExtraction(ctx context.Context, authorizedProjectID st
 		if err := tx.QueryRowContext(ctx, `SELECT status FROM memories WHERE project_id = ? AND id = ?`, authorizedProjectID, memory.ID).Scan(&status); err != nil || status != "active" {
 			return domain.NewError(domain.ErrorFailedPrecondition, errors.New("memory is missing or not committed"))
 		}
+		if err := rejectHeldMutation(ctx, tx, authorizedProjectID, []string{memory.ID}, nil); err != nil {
+			return err
+		}
 		refs := make(map[string]string, len(result.Entities))
 		for _, extracted := range result.Entities {
 			allowed, builtIn, err := ontologyAllowed(ctx, tx, authorizedProjectID, "entity", extracted.Type)
@@ -492,12 +495,17 @@ func (d *Database) PersistExtraction(ctx context.Context, authorizedProjectID st
 				}
 			} else if err != nil {
 				return err
+			} else if err := rejectHeldMutation(ctx, tx, authorizedProjectID, nil, []string{entityID}); err != nil {
+				return err
 			}
 			refs[extracted.Ref] = entityID
 			for _, alias := range extracted.Aliases {
 				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO entity_aliases(project_id, entity_id, alias, normalized_alias) VALUES (?, ?, ?, ?)`, authorizedProjectID, entityID, alias, normalizeSearchValue(alias)); err != nil {
 					return err
 				}
+			}
+			if err := copyCurrentAliasesToVersion(ctx, tx, authorizedProjectID, entityID); err != nil {
+				return err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entity_links(project_id, memory_id, entity_id, role) VALUES (?, ?, ?, 'context')`, authorizedProjectID, memory.ID, entityID); err != nil {
 				return err
@@ -514,6 +522,14 @@ func (d *Database) PersistExtraction(ctx context.Context, authorizedProjectID st
 			legacy := relation.Predicate
 			if !builtIn {
 				legacy = "related_to"
+			}
+			var existingID string
+			err = tx.QueryRowContext(ctx, `SELECT id FROM graph_relations WHERE project_id = ? AND source_entity_id = ? AND target_entity_id = ? AND COALESCE(ontology_predicate, predicate) = ? AND status = 'active' AND valid_until IS NULL LIMIT 1`, authorizedProjectID, refs[relation.SourceRef], refs[relation.TargetRef], relation.Predicate).Scan(&existingID)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO graph_relations(project_id, id, source_entity_id, target_entity_id, predicate, status, confidence, valid_from, created_at, ontology_predicate) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`, authorizedProjectID, record.ID+"-r-"+string(rune('a'+index)), refs[relation.SourceRef], refs[relation.TargetRef], legacy, relation.Confidence, timestamp(record.CreatedAt), timestamp(record.CreatedAt), relation.Predicate); err != nil {
 				return err

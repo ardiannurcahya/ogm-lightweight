@@ -187,6 +187,13 @@ func (d *Database) UpsertMembership(ctx context.Context, authorizedProjectID str
 		return domain.NewError(domain.ErrorPermissionDenied, errors.New("project authorization mismatch"))
 	}
 	return d.WithinTx(ctx, func(tx *sql.Tx) error {
+		var userExists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id = ?`, membership.UserID).Scan(&userExists); err != nil {
+			return err
+		}
+		if userExists != 1 {
+			return domain.NewError(domain.ErrorNotFound, errors.New("user not found"))
+		}
 		var currentRole domain.Role
 		err := tx.QueryRowContext(ctx, `SELECT role FROM project_memberships WHERE project_id = ? AND user_id = ?`, authorizedProjectID, membership.UserID).Scan(&currentRole)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
