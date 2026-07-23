@@ -85,9 +85,22 @@ Gatekeeper or SmartScreen globally.
 
 ## The Agent Harness Cannot Connect
 
-This is expected in the current foundation release. OGM Lightweight does not
-yet expose MCP or a REST memory API. `/health` and `/ready` are not MCP
-endpoints. See [Agent harness integration](agent-harness.md).
+Check that the MCP credential and project ID are set correctly. For stdio,
+verify `MEMORY_MCP_CREDENTIAL` and `MEMORY_MCP_PROJECT_ID` environment
+variables. For HTTP, verify the `Authorization: Bearer` header and
+`Mcp-Session-Id` flow. The server must be ready (`/ready` returns 200) before
+MCP sessions can be established.
+
+Common causes:
+
+- The API key has been revoked or expired.
+- The project ID does not match the API key's bound project.
+- The server is not ready (migration pending or database unreachable).
+- The client sends `Accept: text/event-stream` without `application/json`;
+  the server requires `application/json` in the Accept header.
+
+See [Agent harness integration](agent-harness.md) for client configuration and
+supported protocol limitations.
 
 ## Logs Do Not Contain The Underlying Error Or Path
 

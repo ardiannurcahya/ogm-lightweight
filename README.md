@@ -34,6 +34,62 @@ database instead of the multi-service OpenGraphMemory stack.
 | Minimal server-rendered admin console        | Available         |
 | OpenGraphMemory API or schema compatibility | Not provided      |
 
+## What Is This For
+
+OGM Lightweight is a **persistent memory service for AI coding agents**. It
+stores, retrieves, and manages knowledge that agents accumulate across sessions:
+bug investigations, architecture decisions, troubleshooting history, and
+codebase context.
+
+### Use Cases
+
+**AI agent memory.** Agents call `memory_observe` to store evidence (error logs,
+command output, code changes), `memory_commit` to save durable conclusions, and
+`memory_recall` to find relevant knowledge when starting a new task. Multiple
+agents on the same project share knowledge through project-scoped API keys.
+
+```text
+Agent A finds: "SQLITE_BUSY in checkout caused by writer contention,
+solution: bounded retry in transaction.go"
+→ memory_commit → stored permanently
+→ weeks later, Agent B encounters similar error
+→ memory_recall("SQLITE_BUSY") → finds previous solution
+```
+
+**Personal knowledge base.** Store and search troubleshooting history,
+configuration decisions, bug investigations, and architecture decisions with
+full provenance and audit trail.
+
+**Temporal knowledge graph.** Track relationships between repositories, files,
+symbols, and dependencies that change over time. Recall with `as_of` to get the
+state at a specific point.
+
+**Compliance and legal hold.** Preserve evidence that must not be deleted. Place
+legal holds on specific memories, entities, or entire projects. Automatic
+retention policy with configurable cutoff.
+
+### What It Is Not
+
+- Not a vector database — uses exact match, FTS5, and graph traversal, not embeddings.
+- Not for high-throughput — SQLite single-writer, 4-connection pool.
+- Not for multi-server — one binary, one SQLite file, no horizontal scaling.
+- Not for large-scale data — FTS and graph traversal slow beyond ~100K memories.
+
+## Data Model
+
+| Concept | Description |
+|---------|-------------|
+| **Episode** | Immutable raw observation (error log, command output, code change). |
+| **Memory** | Durable conclusion built from episodes. Has type, confidence, status, and version history. |
+| **Entity** | Named thing in the codebase (repository, file, symbol, dependency). Has temporal versions. |
+| **Relation** | Typed connection between entities (depends_on, imports, calls). |
+| **Trait** | Scoped knowledge attached to a memory (preference, procedure, negative warning). |
+| **Ontology** | Registry of allowed entity types, relation predicates, and their schemas. |
+
+Memories progress through statuses: `active` → `archived` or `invalidated`.
+Corrections create new versions that supersede old ones. All mutations are
+audited with idempotency keys.
+
 ## Quick Start With Docker
 
 Requirements: Docker Engine and Docker Compose v2.

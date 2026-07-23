@@ -97,6 +97,81 @@ The recall response should contain the committed fact. Unset `OGM_API_KEY`
 after verification. See [Agent harness integration](agent-harness.md) for MCP
 client configuration and [OpenAPI](openapi.json) for the complete HTTP surface.
 
+## Agent Workflow Example
+
+A typical agent interaction follows this pattern:
+
+### 1. Observe (store raw evidence)
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/episodes \
+  -H "Authorization: Bearer ${OGM_API_KEY}" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: episode-sqlite-busy-v1' \
+  -d "{
+    \"project_id\": \"${OGM_PROJECT_ID}\",
+    \"kind\": \"error\",
+    \"observation\": {\"error\": \"SQLITE_BUSY in checkout\", \"file\": \"transaction.go\"},
+    \"metadata\": {\"repository\": \"my-app\", \"symbol\": \"Checkout\"},
+    \"idempotency_key\": \"episode-sqlite-busy-v1\"
+  }"
+```
+
+### 2. Commit (store durable conclusion)
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/memories \
+  -H "Authorization: Bearer ${OGM_API_KEY}" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: memory-sqlite-fix-v1' \
+  -d "{
+    \"project_id\": \"${OGM_PROJECT_ID}\",
+    \"type\": \"bugfix\",
+    \"content\": {
+      \"summary\": \"SQLITE_BUSY fix\",
+      \"root_cause\": \"writer contention in checkout\",
+      \"solution\": \"bounded retry with exponential backoff\",
+      \"verification\": true
+    },
+    \"confidence\": 0.9,
+    \"references\": [{\"episode_id\": \"<episode-id-from-step-1>\", \"purpose\": \"verification\"}]
+  }"
+```
+
+### 3. Recall (find relevant knowledge)
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/retrieval/recall \
+  -H "Authorization: Bearer ${OGM_API_KEY}" \
+  -H 'Content-Type: application/json' \
+  -d "{
+    \"project_id\": \"${OGM_PROJECT_ID}\",
+    \"text\": \"SQLITE_BUSY\",
+    \"exact\": {\"repository\": \"my-app\"},
+    \"limit\": 5
+  }"
+```
+
+### 4. Feedback (correct stale knowledge)
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/memories/feedback \
+  -H "Authorization: Bearer ${OGM_API_KEY}" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: feedback-stale-v1' \
+  -d "{
+    \"project_id\": \"${OGM_PROJECT_ID}\",
+    \"memory_id\": \"<memory-id-from-step-2>\",
+    \"kind\": \"stale\",
+    \"idempotency_key\": \"feedback-stale-v1\"
+  }"
+```
+
+For MCP integration, the same operations are available as tools:
+`memory_observe`, `memory_commit`, `memory_recall`, `memory_feedback`,
+`memory_forget`, and `memory_inspect`. See
+[Agent harness integration](agent-harness.md) for client configuration.
+
 ## Compose Alternative
 
 The repository also includes a Compose definition for operators who already
