@@ -107,9 +107,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 		fmt.Fprintf(stderr, "configuration error: %v\n", err)
 		return 1
 	}
-	logOutput := stdout
-	if cmd.name == "mcp" {
-		logOutput = stderr
+	logOutput := stderr
+	if cmd.name == "serve" {
+		logOutput = stdout
 	}
 	logger := slog.New(slog.NewJSONHandler(logOutput, &slog.HandlerOptions{
 		Level: config.SlogLevel(cfg.Log.Level),
@@ -207,9 +207,9 @@ func parseFlags(name string, args []string, legacy bool) (command, bool, bool) {
 		"backup": {"config": true, "out": true}, "restore": {"config": true, "from": true, "apply": true},
 		"integrity": {"config": true}, "checkpoint": {"config": true}, "fts-rebuild": {"config": true}, "vacuum": {"config": true, "apply": true},
 		"export": {"config": true, "out": true, "project": true}, "import": {"config": true, "in": true, "owner": true, "project": true, "apply": true},
-		"retention": {"config": true, "older-than": true, "apply": true},
-		"hold-create": {"config": true, "project": true, "owner": true, "resource-type": true, "resource-id": true, "reason": true},
-		"hold-list": {"config": true, "project": true, "owner": true},
+		"retention":    {"config": true, "older-than": true, "apply": true},
+		"hold-create":  {"config": true, "project": true, "owner": true, "resource-type": true, "resource-id": true, "reason": true},
+		"hold-list":    {"config": true, "project": true, "owner": true},
 		"hold-release": {"config": true, "project": true, "owner": true, "hold": true},
 	}
 	meaningful := true

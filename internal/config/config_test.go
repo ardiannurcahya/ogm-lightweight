@@ -156,6 +156,20 @@ func TestMCPConfigurationAndOrigins(t *testing.T) {
 	}
 }
 
+func TestEmptyMCPOriginEnvironmentMeansNoBrowserOrigins(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("MEMORY_MCP_ALLOWED_ORIGINS", "")
+	cfg, err := Load("")
+	if err != nil || len(cfg.MCP.AllowedOrigins) != 0 {
+		t.Fatalf("MCP origins = %#v, error = %v", cfg.MCP.AllowedOrigins, err)
+	}
+	t.Setenv("MEMORY_MCP_ALLOWED_ORIGINS", " https://one.example, ,https://two.example ")
+	cfg, err = Load("")
+	if err != nil || len(cfg.MCP.AllowedOrigins) != 2 || cfg.MCP.AllowedOrigins[0] != "https://one.example" || cfg.MCP.AllowedOrigins[1] != "https://two.example" {
+		t.Fatalf("trimmed MCP origins = %#v, error = %v", cfg.MCP.AllowedOrigins, err)
+	}
+}
+
 func TestLoadUsesEnvironmentConfigFile(t *testing.T) {
 	clearEnvironment(t)
 	path := writeConfig(t, `{"server":{"address":"127.0.0.1:9200"}}`)

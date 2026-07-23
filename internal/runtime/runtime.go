@@ -80,12 +80,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	rest.NewKnowledgeHandler(application.NewKnowledge(database, database, security, provider, cfg.Extraction.Enabled), securityHandler).Register(httpRuntime)
 	rest.NewAdminHandler(security, memory, cfg.Admin.SecureCookies).Register(httpRuntime)
-	mcpServer := mcp.NewWithOptions(mcp.Services{Memory: memory, Graph: graph, Security: security}, mcp.Options{
-		AllowedOrigins: cfg.MCP.AllowedOrigins,
-		SessionTTL:     cfg.MCP.SessionTTL,
-		MaxSessions:    cfg.MCP.MaxSessions,
-		MaxBatchSize:   cfg.MCP.MaxBatchSize,
-	})
+	mcpServer := mcp.NewWithOptions(mcp.Services{Memory: memory, Graph: graph, Security: security}, mcpOptions(cfg))
 	mcpServer.Register(httpRuntime)
 	defer mcpServer.Close()
 	server := newHTTPServer(cfg, httpRuntime)
@@ -146,13 +141,22 @@ func MCP(ctx context.Context, cfg config.Config, input io.Reader, output io.Writ
 		return err
 	}
 	security := application.NewSecurity(database, manager, cfg.Token.RefreshTTL, cfg.RateLimit.RequestsPerMinute, cfg.RateLimit.Burst)
-	server := mcp.New(mcp.Services{Memory: application.NewMemory(database, security), Graph: application.NewGraph(database, security), Security: security})
+	server := mcp.NewWithOptions(mcp.Services{Memory: application.NewMemory(database, security), Graph: application.NewGraph(database, security), Security: security}, mcpOptions(cfg))
 	logger.Info("MCP stdio started", "operation", "mcp.stdio", "result", "started")
 	if err := server.ServeStdio(ctx, input, output, credential, projectID); err != nil {
 		return err
 	}
 	logger.Info("MCP stdio stopped", "operation", "mcp.stdio", "result", "stopped")
 	return nil
+}
+
+func mcpOptions(cfg config.Config) mcp.Options {
+	return mcp.Options{
+		AllowedOrigins: cfg.MCP.AllowedOrigins,
+		SessionTTL:     cfg.MCP.SessionTTL,
+		MaxSessions:    cfg.MCP.MaxSessions,
+		MaxBatchSize:   cfg.MCP.MaxBatchSize,
+	}
 }
 
 func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {

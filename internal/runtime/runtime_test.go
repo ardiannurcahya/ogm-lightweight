@@ -258,6 +258,18 @@ func TestServeHTTPForcesCloseAfterShutdownTimeout(t *testing.T) {
 	}
 }
 
+func TestMCPOptionsFollowConfiguration(t *testing.T) {
+	cfg := config.Default()
+	cfg.MCP.AllowedOrigins = []string{"https://agent.example"}
+	cfg.MCP.SessionTTL = 7 * time.Minute
+	cfg.MCP.MaxSessions = 17
+	cfg.MCP.MaxBatchSize = 41
+	options := mcpOptions(cfg)
+	if len(options.AllowedOrigins) != 1 || options.AllowedOrigins[0] != "https://agent.example" || options.SessionTTL != 7*time.Minute || options.MaxSessions != 17 || options.MaxBatchSize != 41 {
+		t.Fatalf("MCP options = %+v", options)
+	}
+}
+
 type synchronizedBuffer struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer

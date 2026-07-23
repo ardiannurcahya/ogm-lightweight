@@ -642,7 +642,12 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	applyString(lookup, "MEMORY_EXTRACTION_API_KEY", &cfg.Extraction.APIKey)
 	applyString(lookup, "MEMORY_EXTRACTION_MODEL", &cfg.Extraction.Model)
 	if value, ok := lookup("MEMORY_MCP_ALLOWED_ORIGINS"); ok {
-		cfg.MCP.AllowedOrigins = strings.Split(value, ",")
+		cfg.MCP.AllowedOrigins = nil
+		for _, origin := range strings.Split(value, ",") {
+			if origin = strings.TrimSpace(origin); origin != "" {
+				cfg.MCP.AllowedOrigins = append(cfg.MCP.AllowedOrigins, origin)
+			}
+		}
 	}
 	if err := applyDuration(lookup, "MEMORY_MCP_SESSION_TTL", &cfg.MCP.SessionTTL); err != nil {
 		return err

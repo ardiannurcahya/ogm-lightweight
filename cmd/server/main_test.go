@@ -263,6 +263,22 @@ func TestMCPUsesProtectedEnvironmentAndKeepsProtocolOnStdout(t *testing.T) {
 	}
 }
 
+func TestMaintenanceKeepsMachineOutputSeparateFromLogs(t *testing.T) {
+	deps := stubDependencies()
+	deps.maintenance = func(_ context.Context, _ config.Config, _ serverruntime.MaintenanceOptions, output io.Writer, logger *slog.Logger) error {
+		_, _ = output.Write([]byte("{\"eligible\":1}\n"))
+		logger.Info("maintenance log")
+		return nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"retention", "-older-than", "1h"}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("run code = %d", code)
+	}
+	if stdout.String() != "{\"eligible\":1}\n" || !strings.Contains(stderr.String(), "maintenance log") {
+		t.Fatalf("maintenance output = stdout %q stderr %q", stdout.String(), stderr.String())
+	}
+}
+
 func stubDependencies() dependencies {
 	return dependencies{
 		load:      func(string) (config.Config, error) { return config.Default(), nil },
