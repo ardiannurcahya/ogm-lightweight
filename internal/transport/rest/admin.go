@@ -192,13 +192,15 @@ func (h *AdminHandler) key(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.clearCookie(w, "ogm_key_submission")
-	key, secret, e := h.security.CreateAPIKey(r.Context(), a, r.FormValue("project_id"), r.FormValue("name"), strings.Fields(r.FormValue("scopes")), nil)
+	_, secret, e := h.security.CreateAPIKey(r.Context(), a, r.FormValue("project_id"), r.FormValue("name"), strings.Fields(r.FormValue("scopes")), nil)
 	if e != nil {
 		h.redirectError(w, r, "API key operation failed")
 		return
 	}
 	page := h.authenticated(w, r)
-	page.Secret = key.ID + " " + secret
+	page.Secret = secret
+	page.Submission = randomToken()
+	h.setCookie(w, "ogm_key_submission", page.Submission, false, time.Hour)
 	_ = adminTemplate.Execute(w, page)
 }
 func (h *AdminHandler) revokeKey(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +225,11 @@ func (h *AdminHandler) memoryDetail(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, "memory not found")
 		return
 	}
-	csrf, _ := r.Cookie("ogm_csrf")
+	csrf, e := r.Cookie("ogm_csrf")
+	if e != nil {
+		h.redirectError(w, r, "authentication failed")
+		return
+	}
 	_ = memoryTemplate.Execute(w, memoryPage{User: a.ID, CSRF: csrf.Value, ProjectID: r.URL.Query().Get("project"), Detail: detail})
 }
 func (h *AdminHandler) projectDetail(w http.ResponseWriter, r *http.Request) {
@@ -343,11 +349,17 @@ func (h *AdminHandler) actor(w http.ResponseWriter, r *http.Request) (applicatio
 	if e != nil {
 		return application.Principal{}, false
 	}
+	csrf, e := r.Cookie("ogm_csrf")
+	if e != nil {
+		for _, n := range []string{"ogm_access", "ogm_refresh"} {
+			h.clearCookie(w, n)
+		}
+		return application.Principal{}, false
+	}
 	tokens, e := h.security.Refresh(r.Context(), refresh.Value)
 	if e != nil {
 		return application.Principal{}, false
 	}
-	csrf, _ := r.Cookie("ogm_csrf")
 	h.setSession(w, tokens, csrf.Value)
 	a, e := h.security.AuthenticateAccess(r.Context(), tokens.AccessToken)
 	return a, e == nil && a.Admin

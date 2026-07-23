@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,85 @@ func TestAdminDoesNotExposeTokenFieldsOnLoginPage(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(body, `type="password"`) || strings.Contains(body, "access_token") || strings.Contains(body, "refresh_token") {
 		t.Fatalf("unexpected login page: %s", body)
+	}
+}
+
+func TestAdminAPIKeyPageReturnsUsableCredentialAndFreshSubmission(t *testing.T) {
+	ctx := context.Background()
+	database, err := storesqlite.Open(ctx, filepath.Join(t.TempDir(), "key.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Initialize(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := auth.NewTokenManager("test", strings.Repeat("k", 32), time.Hour)
+	security := application.NewSecurity(database, manager, 24*time.Hour, 60, 10)
+	admin, err := security.BootstrapAdmin(ctx, "admin@example.test", "long-test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := security.Login(ctx, admin.Email, "long-test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := security.AuthenticateAccess(ctx, tokens.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := security.CreateProject(ctx, actor, "key project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"csrf": {"csrf"}, "submission": {"first-submission"}, "project_id": {project.ID}, "name": {"agent"}, "scopes": {"read write"}}
+	request := httptest.NewRequest(http.MethodPost, "/admin/key", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "ogm_access", Value: tokens.AccessToken})
+	request.AddCookie(&http.Cookie{Name: "ogm_refresh", Value: tokens.RefreshToken})
+	request.AddCookie(&http.Cookie{Name: "ogm_csrf", Value: "csrf"})
+	request.AddCookie(&http.Cookie{Name: "ogm_key_submission", Value: "first-submission"})
+	response := httptest.NewRecorder()
+	NewAdminHandler(security).key(response, request)
+	credential := regexp.MustCompile(`ogm_[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43}`).FindString(response.Body.String())
+	if credential == "" {
+		t.Fatalf("credential missing from response: %s", response.Body.String())
+	}
+	if parsed, ok := bearerCredential([]string{"Bearer " + credential}); !ok || parsed != credential {
+		t.Fatalf("displayed credential is not usable: %q", credential)
+	}
+	var freshSubmission string
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "ogm_key_submission" && cookie.MaxAge >= 0 {
+			freshSubmission = cookie.Value
+		}
+	}
+	if freshSubmission == "" || freshSubmission == "first-submission" || !strings.Contains(response.Body.String(), `name="submission" value="`+freshSubmission+`"`) {
+		t.Fatalf("fresh submission token missing: cookie=%q body=%s", freshSubmission, response.Body.String())
+	}
+}
+
+func TestAdminMissingCSRFCookieDoesNotConsumeRefreshToken(t *testing.T) {
+	ctx := context.Background()
+	database, err := storesqlite.Open(ctx, filepath.Join(t.TempDir(), "csrf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Initialize(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := auth.NewTokenManager("test", strings.Repeat("k", 32), time.Hour)
+	security := application.NewSecurity(database, manager, 24*time.Hour, 60, 10)
+	admin, _ := security.BootstrapAdmin(ctx, "admin@example.test", "long-test-password")
+	tokens, _ := security.Login(ctx, admin.Email, "long-test-password")
+	request := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	request.AddCookie(&http.Cookie{Name: "ogm_refresh", Value: tokens.RefreshToken})
+	response := httptest.NewRecorder()
+	if _, ok := NewAdminHandler(security).actor(response, request); ok {
+		t.Fatal("actor authenticated without CSRF cookie")
+	}
+	if _, err := security.Refresh(ctx, tokens.RefreshToken); err != nil {
+		t.Fatalf("missing CSRF consumed refresh token: %v", err)
 	}
 }
