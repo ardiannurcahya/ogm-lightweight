@@ -618,9 +618,16 @@ func ftsMatch(value string) string {
 	fields := strings.Fields(value)
 	result := make([]string, 0, min(len(fields), 20))
 	for _, field := range fields {
-		field = strings.ReplaceAll(field, `"`, `""`)
-		if field != "" {
-			result = append(result, `"`+field+`"`)
+		// Split on underscores to match FTS5 unicode61 tokenizer behavior
+		parts := strings.Split(field, "_")
+		for _, part := range parts {
+			part = strings.ReplaceAll(part, `"`, `""`)
+			if part != "" {
+				result = append(result, `"`+part+`"`)
+			}
+			if len(result) == 20 {
+				break
+			}
 		}
 		if len(result) == 20 {
 			break

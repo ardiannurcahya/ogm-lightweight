@@ -20,15 +20,16 @@ type AdminHandler struct {
 	secureCookies bool
 }
 
-func NewAdminHandler(security *application.Security, dependencies ...any) *AdminHandler {
+type AdminOptions struct {
+	Memory        *application.Memory
+	SecureCookies bool
+}
+
+func NewAdminHandler(security *application.Security, options ...AdminOptions) *AdminHandler {
 	h := &AdminHandler{security: security}
-	for _, dependency := range dependencies {
-		if value, ok := dependency.(*application.Memory); ok {
-			h.memory = value
-		}
-		if value, ok := dependency.(bool); ok {
-			h.secureCookies = value
-		}
+	if len(options) > 0 {
+		h.memory = options[0].Memory
+		h.secureCookies = options[0].SecureCookies
 	}
 	return h
 }
@@ -358,6 +359,9 @@ func (h *AdminHandler) actor(w http.ResponseWriter, r *http.Request) (applicatio
 	}
 	tokens, e := h.security.Refresh(r.Context(), refresh.Value)
 	if e != nil {
+		for _, n := range []string{"ogm_access", "ogm_refresh", "ogm_csrf"} {
+			h.clearCookie(w, n)
+		}
 		return application.Principal{}, false
 	}
 	h.setSession(w, tokens, csrf.Value)
@@ -385,7 +389,7 @@ func (h *AdminHandler) redirectError(w http.ResponseWriter, r *http.Request, mes
 func randomToken() string {
 	value := make([]byte, 32)
 	if _, e := rand.Read(value); e != nil {
-		return ""
+		panic("crypto/rand unavailable: " + e.Error())
 	}
 	return base64.RawURLEncoding.EncodeToString(value)
 }

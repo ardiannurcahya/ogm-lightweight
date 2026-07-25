@@ -99,14 +99,15 @@ func (r *Runtime) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 	writer.Header().Set(RequestIDHeader, requestID)
 	response := newTrackedResponse(writer, ctx, requestID)
-	panicked := false
+	var panicValue any
 	func() {
-		defer func() { panicked = recover() != nil }()
+		defer func() { panicValue = recover() }()
 		r.dispatch(response, request, state)
 	}()
 
 	result := "success"
-	if panicked {
+	if panicValue != nil {
+		r.logger.Error("handler panic recovered", "request_id", requestID)
 		if !response.wroteHeader {
 			response.reset(requestID)
 			response.allowExpired = true

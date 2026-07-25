@@ -79,7 +79,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		provider = extraction.NewOpenAICompatible(cfg.Extraction)
 	}
 	rest.NewKnowledgeHandler(application.NewKnowledge(database, database, security, provider, cfg.Extraction.Enabled), securityHandler).Register(httpRuntime)
-	rest.NewAdminHandler(security, memory, cfg.Admin.SecureCookies).Register(httpRuntime)
+	rest.NewAdminHandler(security, rest.AdminOptions{Memory: memory, SecureCookies: cfg.Admin.SecureCookies}).Register(httpRuntime)
 	mcpServer := mcp.NewWithOptions(mcp.Services{Memory: memory, Graph: graph, Security: security}, mcpOptions(cfg))
 	mcpServer.Register(httpRuntime)
 	defer mcpServer.Close()
@@ -178,7 +178,7 @@ func serveHTTP(ctx context.Context, server *http.Server, listener net.Listener, 
 	select {
 	case err := <-serveResult:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return errors.New("serve HTTP requests")
+			return fmt.Errorf("serve HTTP requests: %w", err)
 		}
 		return nil
 	case <-ctx.Done():
@@ -190,7 +190,7 @@ func serveHTTP(ctx context.Context, server *http.Server, listener net.Listener, 
 			return fmt.Errorf("drain HTTP server: %w", err)
 		}
 		if err := <-serveResult; !errors.Is(err, http.ErrServerClosed) {
-			return errors.New("serve HTTP requests")
+			return fmt.Errorf("serve HTTP requests: %w", err)
 		}
 		return nil
 	}

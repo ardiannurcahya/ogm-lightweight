@@ -291,7 +291,13 @@ func (s *Security) SetMembership(ctx context.Context, actor Principal, projectID
 		return domain.NewError(domain.ErrorInvalidArgument, errors.New("ownership cannot be assigned through membership update"))
 	}
 	currentRole, err := s.repository.ProjectRole(ctx, projectID, userID)
-	if err == nil && currentRole == domain.RoleOwner {
+	if err != nil {
+		var domainErr *domain.Error
+		if !errors.As(err, &domainErr) || domainErr.Code() != domain.ErrorNotFound {
+			return err
+		}
+		// User is not a member yet, proceed to add
+	} else if currentRole == domain.RoleOwner {
 		return domain.NewError(domain.ErrorFailedPrecondition, errors.New("project owner cannot be demoted"))
 	}
 	now := s.now().UTC()

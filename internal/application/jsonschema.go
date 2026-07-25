@@ -107,8 +107,14 @@ func validateSchemaNode(schema map[string]any, depth int) error {
 				return errors.New("schema bounds must be numbers")
 			}
 			parsed, err := number.Float64()
-			if err != nil || parsed < 0 && key[0:3] == "min" || parsed > 1e6 {
+			if err != nil || parsed > 1e6 {
 				return errors.New("schema bound is out of range")
+			}
+			if parsed < 0 {
+				switch key {
+				case "minLength", "maxItems", "minItems":
+					return errors.New("schema bound is out of range")
+				}
 			}
 		}
 	}
@@ -174,14 +180,20 @@ func validateSchemaValue(schema map[string]any, value any, depth int) error {
 		properties, _ := schema["properties"].(map[string]any)
 		if required, ok := schema["required"].([]any); ok {
 			for _, item := range required {
-				if _, exists := object[item.(string)]; !exists {
+				name, ok := item.(string)
+				if !ok {
+					return errors.New("required must contain property names")
+				}
+				if _, exists := object[name]; !exists {
 					return errors.New("required attribute is missing")
 				}
 			}
 		}
 		additional := true
 		if configured, exists := schema["additionalProperties"]; exists {
-			additional = configured.(bool)
+			if value, ok := configured.(bool); ok {
+				additional = value
+			}
 		}
 		for key, childValue := range object {
 			child, exists := properties[key]
@@ -189,7 +201,11 @@ func validateSchemaValue(schema map[string]any, value any, depth int) error {
 				return errors.New("unknown attribute")
 			}
 			if exists {
-				if err := validateSchemaValue(child.(map[string]any), childValue, depth+1); err != nil {
+				childSchema, ok := child.(map[string]any)
+				if !ok {
+					return errors.New("invalid property schema")
+				}
+				if err := validateSchemaValue(childSchema, childValue, depth+1); err != nil {
 					return err
 				}
 			}
@@ -217,8 +233,11 @@ func validateSchemaValue(schema map[string]any, value any, depth int) error {
 		}() {
 			return errors.New("string length is outside schema bounds")
 		}
-		if pattern, ok := schema["pattern"].(string); ok && !regexp.MustCompile(pattern).MatchString(text) {
-			return errors.New("string does not match schema pattern")
+		if pattern, ok := schema["pattern"].(string); ok {
+			re, err := regexp.Compile(pattern)
+			if err != nil || !re.MatchString(text) {
+				return errors.New("string does not match schema pattern")
+			}
 		}
 	}
 	if number, ok := value.(json.Number); ok {

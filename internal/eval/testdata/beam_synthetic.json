@@ -1,0 +1,286 @@
+{
+  "description": "BEAM-like technical memory stress test for ogm-lightweight",
+  "version": "1.0",
+  "categories": {
+    "bugfix_recall": "Recall bugfix memories by error pattern",
+    "decision_recall": "Recall architectural decisions",
+    "knowledge_update": "Handle superseded facts correctly",
+    "multi_hop": "Chain multiple facts to answer",
+    "contradiction": "Detect and resolve conflicting memories",
+    "temporal": "Answer based on time-qualified state"
+  },
+  "memories": [
+    {
+      "id": "mem-bugfix-001",
+      "type": "bugfix",
+      "content": {
+        "summary": "SQLITE_BUSY fix: bounded retry with exponential backoff",
+        "root_cause": "writer contention",
+        "fix": "bounded retry with exponential backoff",
+        "verified": false
+      },
+      "confidence": 0.95,
+      "observed_at": "2026-01-15T10:00:00Z"
+    },
+    {
+      "id": "mem-bugfix-002",
+      "type": "bugfix",
+      "content": {
+        "summary": "SQLITE_BUSY workaround: WAL mode with increased busy_timeout",
+        "root_cause": "lock contention",
+        "fix": "WAL mode with increased busy_timeout",
+        "verified": false
+      },
+      "confidence": 0.6,
+      "observed_at": "2026-01-10T08:00:00Z"
+    },
+    {
+      "id": "mem-bugfix-003",
+      "type": "bugfix",
+      "content": {
+        "summary": "Connection refused fix: retry with circuit breaker pattern",
+        "root_cause": "service unavailability",
+        "fix": "retry with circuit breaker pattern",
+        "verified": false
+      },
+      "confidence": 0.9,
+      "observed_at": "2026-02-01T14:00:00Z"
+    },
+    {
+      "id": "mem-bugfix-004",
+      "type": "bugfix",
+      "content": {
+        "summary": "OOM kill fix: streaming response with chunked processing",
+        "root_cause": "memory exhaustion",
+        "fix": "streaming response with chunked processing",
+        "verified": false
+      },
+      "confidence": 0.95,
+      "observed_at": "2026-02-15T09:00:00Z"
+    },
+    {
+      "id": "mem-bugfix-005",
+      "type": "bugfix",
+      "content": {
+        "summary": "Race condition fix: mutex with RWMutex for read-heavy workload",
+        "root_cause": "concurrent access",
+        "fix": "mutex with RWMutex for read-heavy workload",
+        "verified": false
+      },
+      "confidence": 0.92,
+      "observed_at": "2026-03-01T11:00:00Z"
+    },
+    {
+      "id": "mem-decision-001",
+      "type": "decision",
+      "content": {
+        "decision": "Use SQLite as primary datastore",
+        "rationale": "single-file deployment, no external dependencies, sufficient for MVP scale"
+      },
+      "confidence": 0.95,
+      "observed_at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "mem-decision-002",
+      "type": "decision",
+      "content": {
+        "decision": "Switch from SQLite to PostgreSQL for production",
+        "rationale": "better concurrency, replication support, JSON indexing"
+      },
+      "confidence": 0.85,
+      "observed_at": "2026-06-01T00:00:00Z"
+    },
+    {
+      "id": "mem-decision-003",
+      "type": "decision",
+      "content": {
+        "decision": "Use graph-based retrieval over vector search",
+        "rationale": "better for structured knowledge, supports multi-hop, deterministic"
+      },
+      "confidence": 0.9,
+      "observed_at": "2026-02-01T00:00:00Z"
+    },
+    {
+      "id": "mem-decision-004",
+      "type": "decision",
+      "content": {
+        "decision": "Add embedding-based retrieval alongside graph",
+        "rationale": "graph for structured, embeddings for semantic similarity"
+      },
+      "confidence": 0.88,
+      "observed_at": "2026-07-01T00:00:00Z"
+    },
+    {
+      "id": "mem-learning-001",
+      "type": "custom",
+      "content": {
+        "summary": "FTS5 unicode61 tokenizer strips punctuation",
+        "detail": "Question marks and special characters are removed during tokenization",
+        "topic": "SQLite FTS"
+      },
+      "confidence": 0.9,
+      "observed_at": "2026-03-15T10:00:00Z"
+    },
+    {
+      "id": "mem-learning-002",
+      "type": "custom",
+      "content": {
+        "summary": "SQLite WAL mode allows concurrent reads during write",
+        "detail": "Readers don't block writers and vice versa with WAL",
+        "topic": "SQLite concurrency"
+      },
+      "confidence": 0.95,
+      "observed_at": "2026-03-20T14:00:00Z"
+    },
+    {
+      "id": "mem-learning-003",
+      "type": "custom",
+      "content": {
+        "summary": "Graph traversal with depth limit prevents exponential blowup",
+        "detail": "Always set max_depth when traversing connected components",
+        "topic": "Graph algorithms"
+      },
+      "confidence": 0.92,
+      "observed_at": "2026-04-01T09:00:00Z"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q-bugfix-001",
+      "question": "What is the fix for SQLITE_BUSY errors?",
+      "expected_memory_ids": [
+        "mem-bugfix-001"
+      ],
+      "category": "bugfix_recall",
+      "must_contain": "bounded retry"
+    },
+    {
+      "id": "q-bugfix-002",
+      "question": "How do you handle connection refused errors?",
+      "expected_memory_ids": [
+        "mem-bugfix-003"
+      ],
+      "category": "bugfix_recall",
+      "must_contain": "circuit breaker"
+    },
+    {
+      "id": "q-bugfix-003",
+      "question": "What caused OOM kills and how was it fixed?",
+      "expected_memory_ids": [
+        "mem-bugfix-004"
+      ],
+      "category": "bugfix_recall",
+      "must_contain": "streaming"
+    },
+    {
+      "id": "q-decision-001",
+      "question": "Why was SQLite chosen as the primary datastore?",
+      "expected_memory_ids": [
+        "mem-decision-001"
+      ],
+      "category": "decision_recall",
+      "must_contain": "single-file"
+    },
+    {
+      "id": "q-decision-002",
+      "question": "What retrieval approach does the system use?",
+      "expected_memory_ids": [
+        "mem-decision-003"
+      ],
+      "category": "decision_recall",
+      "must_contain": "graph"
+    },
+    {
+      "id": "q-update-001",
+      "question": "What database should be used for production?",
+      "expected_memory_ids": [
+        "mem-decision-002"
+      ],
+      "superseded_ids": [
+        "mem-decision-001"
+      ],
+      "category": "knowledge_update",
+      "must_contain": "PostgreSQL"
+    },
+    {
+      "id": "q-update-002",
+      "question": "What is the recommended retrieval strategy?",
+      "expected_memory_ids": [
+        "mem-decision-004"
+      ],
+      "superseded_ids": [
+        "mem-decision-003"
+      ],
+      "category": "knowledge_update",
+      "must_contain": "embedding"
+    },
+    {
+      "id": "q-update-003",
+      "question": "What is the verified fix for SQLITE_BUSY?",
+      "expected_memory_ids": [
+        "mem-bugfix-001"
+      ],
+      "superseded_ids": [
+        "mem-bugfix-002"
+      ],
+      "category": "knowledge_update",
+      "must_contain": "bounded retry"
+    },
+    {
+      "id": "q-multi-001",
+      "question": "What database is used and what tokenizer does its FTS use?",
+      "expected_memory_ids": [
+        "mem-decision-001",
+        "mem-learning-001"
+      ],
+      "category": "multi_hop",
+      "must_contain_one_of": [
+        "SQLite",
+        "unicode61"
+      ]
+    },
+    {
+      "id": "q-multi-002",
+      "question": "What concurrency model does the database use?",
+      "expected_memory_ids": [
+        "mem-learning-002",
+        "mem-bugfix-005"
+      ],
+      "category": "multi_hop",
+      "must_contain_one_of": [
+        "WAL",
+        "concurrent",
+        "RWMutex"
+      ]
+    },
+    {
+      "id": "q-contradiction-001",
+      "question": "Are there conflicting approaches to SQLITE_BUSY?",
+      "expected_memory_ids": [
+        "mem-bugfix-001",
+        "mem-bugfix-002"
+      ],
+      "category": "contradiction"
+    },
+    {
+      "id": "q-temporal-001",
+      "question": "What was the database choice before June 2026?",
+      "expected_memory_ids": [
+        "mem-decision-001"
+      ],
+      "temporal_as_of": "2026-05-01T00:00:00Z",
+      "category": "temporal",
+      "must_contain": "SQLite"
+    },
+    {
+      "id": "q-temporal-002",
+      "question": "What is the current database choice as of July 2026?",
+      "expected_memory_ids": [
+        "mem-decision-002"
+      ],
+      "temporal_as_of": "2026-07-01T00:00:00Z",
+      "category": "temporal",
+      "must_contain": "PostgreSQL"
+    }
+  ]
+}

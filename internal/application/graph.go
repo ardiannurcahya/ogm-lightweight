@@ -39,14 +39,20 @@ func (s *Graph) UpsertEntity(ctx context.Context, actor Principal, entity domain
 	entity.Type = strings.ToLower(strings.TrimSpace(entity.Type))
 	entity.CanonicalKey = strings.TrimSpace(redactString(entity.CanonicalKey))
 	entity.DisplayName = strings.TrimSpace(redactString(entity.DisplayName))
-	if !domain.ValidID(entity.ProjectID) || !s.ontologyAllowed(ctx, entity.ProjectID, "entity", entity.Type) || entity.CanonicalKey == "" || len(entity.CanonicalKey) > 2048 || entity.DisplayName == "" || len(entity.DisplayName) > 2048 || len(entity.Aliases) > 100 {
+	if !domain.ValidID(entity.ProjectID) || entity.CanonicalKey == "" || len(entity.CanonicalKey) > 2048 || entity.DisplayName == "" || len(entity.DisplayName) > 2048 || len(entity.Aliases) > 100 {
+		return domain.Entity{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("invalid entity"))
+	}
+	allowed, err := s.ontologyAllowed(ctx, entity.ProjectID, "entity", entity.Type)
+	if err != nil {
+		return domain.Entity{}, err
+	}
+	if !allowed {
 		return domain.Entity{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("invalid entity"))
 	}
 	attributes := entity.Attributes
 	if len(attributes) == 0 {
 		attributes = json.RawMessage(`{}`)
 	}
-	var err error
 	if attributes, err = sanitizeJSONObject(attributes, 32<<10); err != nil {
 		return domain.Entity{}, err
 	}
@@ -89,7 +95,14 @@ func (s *Graph) CreateRelation(ctx context.Context, actor Principal, relation do
 		return domain.Relation{}, err
 	}
 	relation.Predicate = strings.ToLower(strings.TrimSpace(relation.Predicate))
-	if !domain.ValidID(relation.ProjectID) || !domain.ValidID(relation.SourceEntityID) || !domain.ValidID(relation.TargetEntityID) || relation.SourceEntityID == relation.TargetEntityID || !s.ontologyAllowed(ctx, relation.ProjectID, "relation", relation.Predicate) || relation.Confidence < 0 || relation.Confidence > 1 || len(evidence) > 100 {
+	if !domain.ValidID(relation.ProjectID) || !domain.ValidID(relation.SourceEntityID) || !domain.ValidID(relation.TargetEntityID) || relation.SourceEntityID == relation.TargetEntityID || relation.Confidence < 0 || relation.Confidence > 1 || len(evidence) > 100 {
+		return domain.Relation{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("invalid relation"))
+	}
+	allowed, err := s.ontologyAllowed(ctx, relation.ProjectID, "relation", relation.Predicate)
+	if err != nil {
+		return domain.Relation{}, err
+	}
+	if !allowed {
 		return domain.Relation{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("invalid relation"))
 	}
 	now := s.now().UTC()
@@ -142,7 +155,11 @@ func (s *Graph) Traverse(ctx context.Context, actor Principal, query domain.Grap
 		}
 	}
 	for _, predicate := range query.Predicates {
-		if !s.ontologyAllowed(ctx, query.ProjectID, "relation", predicate) {
+		allowed, err := s.ontologyAllowed(ctx, query.ProjectID, "relation", predicate)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
 			return nil, domain.NewError(domain.ErrorInvalidArgument, errors.New("predicate is not allowed"))
 		}
 	}
@@ -153,26 +170,26 @@ func (s *Graph) Traverse(ctx context.Context, actor Principal, query domain.Grap
 	return s.repository.Traverse(ctx, query)
 }
 
-func (s *Graph) ontologyAllowed(ctx context.Context, projectID, kind, name string) bool {
+func (s *Graph) ontologyAllowed(ctx context.Context, projectID, kind, name string) (bool, error) {
 	if kind == "entity" && entityTypes[name] || kind == "relation" && graphPredicates[name] {
-		return true
+		return true, nil
 	}
 	registry, ok := s.repository.(interface {
 		ListOntology(context.Context, string) ([]domain.OntologyType, error)
 	})
 	if !ok {
-		return false
+		return false, nil
 	}
 	items, err := registry.ListOntology(ctx, projectID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, item := range items {
 		if !item.BuiltIn && item.Kind == kind && item.Name == name && item.Status == "active" {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *Graph) Recall(ctx context.Context, actor Principal, query domain.RecallQuery) ([]domain.MemoryCapsule, error) {

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	modernsqlite "modernc.org/sqlite"
+
 	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
 )
 
@@ -55,13 +57,16 @@ func (d *Database) CreateMemory(ctx context.Context, authorizedProjectID string,
 	err := d.WithinTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO memories(id, project_id, type, content_json, content_hash, confidence, status, version, root_id, supersedes_id, idempotency_key, created_at, updated_at, created_by_type, created_by_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, memory.ID, memory.ProjectID, memory.Type, string(memory.Content), memory.ContentHash, memory.Confidence, memory.Status, memory.Version, memory.RootID, nullString(memory.SupersedesID), memory.IdempotencyKey, timestamp(memory.CreatedAt), timestamp(memory.UpdatedAt), memory.CreatedByType, nullString(memory.CreatedByID))
 		if err != nil {
+			if !isConstraint(err) {
+				return err
+			}
 			if scanMemory(tx.QueryRowContext(ctx, `SELECT id, project_id, type, content_json, content_hash, confidence, status, version, root_id, COALESCE(supersedes_id, ''), idempotency_key, created_at, updated_at, created_by_type, COALESCE(created_by_id, '') FROM memories WHERE project_id = ? AND idempotency_key = ?`, authorizedProjectID, memory.IdempotencyKey), &duplicate) == nil {
 				if duplicate.ContentHash == memory.ContentHash {
 					return nil
 				}
 				return domain.NewError(domain.ErrorConflict, errors.New("idempotency key was already used"))
 			}
-			return domain.NewError(domain.ErrorConflict, errors.New("memory already exists"))
+			return fmt.Errorf("insert memory: %w", err)
 		}
 		if duplicate.ID != "" {
 			return nil
@@ -365,6 +370,8 @@ func (d *Database) SetMemoryStatus(ctx context.Context, authorizedProjectID, mem
 			}
 			replayed = true
 			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
 		var memory domain.Memory
 		if err := scanMemory(tx.QueryRowContext(ctx, `SELECT id, project_id, type, content_json, content_hash, confidence, status, version, root_id, COALESCE(supersedes_id, ''), COALESCE(idempotency_key, ''), created_at, updated_at, created_by_type, COALESCE(created_by_id, '') FROM memories WHERE project_id = ? AND id = ? AND status = 'active'`, authorizedProjectID, memoryID), &memory); err != nil {
@@ -502,4 +509,10 @@ func notFound(err error, name string) error {
 	return err
 }
 func mustJSON(value any) string   { encoded, _ := json.Marshal(value); return string(encoded) }
-func isConstraint(err error) bool { return err != nil }
+func isConstraint(err error) bool {
+	var sqliteErr *modernsqlite.Error
+	if errors.As(err, &sqliteErr) {
+		return sqliteErr.Code()&0xFF == 19 // SQLITE_CONSTRAINT = 19
+	}
+	return false
+}

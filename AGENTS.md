@@ -15,13 +15,98 @@ Keep dependency direction explicit:
 
 ## Developer Commands
 
-- Format: `gofmt -w .`
-- Check formatting without edits: `test -z "$(gofmt -l .)"`
-- Static checks: `go vet ./...`
-- Unit and integration tests: `go test ./...`
-- Race tests: `go test -race ./...`
-- Local startup: `go run ./cmd/server -config config.example.json`
+Format and static analysis:
+
+```bash
+gofmt -w .
+test -z "$(gofmt -l .)"
+go vet ./...
+go run honnef.co/go/tools/cmd/staticcheck@v0.7.0 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
+```
+
+Unit and integration tests:
+
+```bash
+go test ./...
+go test -race ./...
+go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
+```
+
+Resource-constrained host (serial tests):
+
+```bash
+GOMAXPROCS=2 go test -p=1 -count=1 ./...
+```
+
+Acceptance harness (serial, writes `artifacts/benchmarks.txt`):
+
+```bash
+sh scripts/test-acceptance.sh
+```
+
+MCP integration tests:
+
+```bash
+sh scripts/test-mcp-integration.sh
+```
+
+Local startup:
+
+```bash
+go run ./cmd/server serve -config config.example.json
+```
 
 Release binaries for macOS, Linux, and Windows are built only by GitHub Actions. Do not treat a local binary as a release artifact.
 
-Tests must be deterministic and must not require a live model provider.
+## Server Subcommands
+
+The binary supports multiple subcommands (see `cmd/server/main.go`):
+
+- `serve` (default) - start HTTP server
+- `migrate` - apply migrations and exit
+- `bootstrap` - create initial administrator (requires `MEMORY_BOOTSTRAP_EMAIL` and `MEMORY_BOOTSTRAP_PASSWORD` env vars)
+- `mcp` - serve MCP over stdio (requires `MEMORY_MCP_CREDENTIAL` and `MEMORY_MCP_PROJECT_ID` env vars)
+- `backup`, `restore`, `integrity`, `checkpoint`, `fts-rebuild`, `vacuum` - database maintenance
+- `export`, `import`, `retention` - data lifecycle
+- `hold-create`, `hold-list`, `hold-release` - legal holds
+
+Legacy `-migrate` flag is still supported for backward compatibility.
+
+## Testing Rules
+
+Tests must be deterministic and must not require a live model provider or network access.
+
+- Use `t.TempDir` for filesystem state and loopback addresses for HTTP tests.
+- Inject clocks, IDs, or randomness when asserting their output.
+- SQLite migration fixtures under `internal/infrastructure/sqlite/testdata/previous` must remain an exact, immutable prefix of the current migrations.
+
+## Configuration
+
+Configuration precedence (lowest to highest): built-in defaults → `MEMORY_CONFIG_FILE` env → `-config` flag → individual `MEMORY_*` environment variables.
+
+Use protected environment injection for secrets. Configuration errors identify the setting but intentionally omit configured values.
+
+## Key Paths
+
+| Path | Purpose |
+|------|---------|
+| `cmd/server/` | Binary entrypoint with all subcommands |
+| `internal/application/` | Business logic services |
+| `internal/domain/` | Domain types and errors (no external imports) |
+| `internal/infrastructure/sqlite/` | SQLite adapter, migrations, repositories |
+| `internal/transport/` | REST, MCP, HTTP runtime transports |
+| `internal/runtime/` | Server lifecycle and maintenance orchestration |
+| `internal/config/` | Configuration loading and validation |
+| `internal/auth/` | Authentication and authorization |
+| `scripts/` | Test harness scripts |
+| `docs/` | User-facing documentation |
+
+## Docker
+
+Dockerfile uses multi-stage build with Alpine. Container runs as non-root `memory` user. Healthcheck hits `GET /health`.
+
+Named volume `memory-data` retains `/data/memory.db`. Do not run `docker compose down -v` unless intentionally deleting data.
+
+The bundled Compose file is for trusted local devices only. Application authentication is provided but not TLS. Set `MEMORY_ADMIN_SECURE_COOKIES=true` behind HTTPS reverse proxy.

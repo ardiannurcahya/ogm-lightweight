@@ -44,7 +44,7 @@ func testAdminLoginRoundTrip(t *testing.T, secure bool) {
 		t.Fatal(err)
 	}
 	runtime := httpruntime.New(httpruntime.Options{MaxBodyBytes: 4096, RequestTimeout: time.Second}, database, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
-	NewAdminHandler(security, secure).Register(runtime)
+	NewAdminHandler(security, AdminOptions{SecureCookies: secure}).Register(runtime)
 	server := httptest.NewServer(runtime)
 	if secure {
 		server.Close()

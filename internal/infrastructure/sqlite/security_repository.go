@@ -152,11 +152,12 @@ func (d *Database) RevokeRefreshSession(ctx context.Context, hash []byte, now ti
 }
 
 func (d *Database) RevokeUserSessions(ctx context.Context, userID string, now time.Time) error {
-	_, err := d.db.ExecContext(ctx, `UPDATE refresh_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, timestamp(now), userID)
-	if err != nil {
-		return domain.NewError(domain.ErrorInternal, errors.New("revoke user sessions"))
-	}
-	return nil
+	return d.WithinTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?`, timestamp(now), userID); err != nil {
+			return err
+		}
+		return insertAudit(ctx, tx, domain.AuditEvent{ActorType: "system", Action: "session.revoke_user", TargetType: "user", TargetID: userID, OccurredAt: now})
+	})
 }
 
 func (d *Database) CreateProject(ctx context.Context, project domain.Project, owner domain.Membership, event domain.AuditEvent) error {

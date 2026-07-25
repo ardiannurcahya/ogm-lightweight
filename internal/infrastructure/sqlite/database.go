@@ -98,6 +98,9 @@ func (d *Database) Ready(ctx context.Context) error {
 		if err := d.IntegrityCheck(ctx); err != nil {
 			return ErrNotReady
 		}
+		if err := d.synchronizeExactTerms(ctx); err != nil {
+			return ErrNotReady
+		}
 		d.ready.Store(true)
 	}
 	return nil

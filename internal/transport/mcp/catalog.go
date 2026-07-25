@@ -84,7 +84,7 @@ func (s *Server) callTool(ctx context.Context, actor application.Principal, proj
 				}
 			}
 			var asOf time.Time
-			if input.AsOf != "" {
+			if err == nil && input.AsOf != "" {
 				asOf, err = time.Parse(time.RFC3339Nano, input.AsOf)
 				if err != nil {
 					err = errors.New("invalid params")
@@ -107,7 +107,7 @@ func (s *Server) callTool(ctx context.Context, actor application.Principal, proj
 				err = errors.New("invalid params")
 			}
 			var observedAt time.Time
-			if input.ObservedAt != "" {
+			if err == nil && input.ObservedAt != "" {
 				observedAt, err = time.Parse(time.RFC3339Nano, input.ObservedAt)
 				if err != nil {
 					err = errors.New("invalid params")
