@@ -141,11 +141,10 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && strings.EqualFold(parsed.Host, r.Host) && (parsed.Scheme == "https" || parsed.Scheme == "http")
 }
 func (h *AdminHandler) logout(w http.ResponseWriter, r *http.Request) {
-	if actor, ok := h.actor(w, r); ok && h.csrf(r) {
+	if _, ok := h.actor(w, r); ok && h.csrf(r) {
 		if c, e := r.Cookie("ogm_refresh"); e == nil {
 			_ = h.security.Logout(r.Context(), c.Value)
 		}
-		_ = actor
 		for _, n := range []string{"ogm_access", "ogm_refresh", "ogm_csrf", "ogm_key_submission"} {
 			h.clearCookie(w, n)
 		}

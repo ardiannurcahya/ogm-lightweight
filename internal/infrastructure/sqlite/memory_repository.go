@@ -508,7 +508,7 @@ func notFound(err error, name string) error {
 	}
 	return err
 }
-func mustJSON(value any) string   { encoded, _ := json.Marshal(value); return string(encoded) }
+func mustJSON(value any) string { encoded, _ := json.Marshal(value); return string(encoded) }
 func isConstraint(err error) bool {
 	var sqliteErr *modernsqlite.Error
 	if errors.As(err, &sqliteErr) {

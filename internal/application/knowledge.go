@@ -55,7 +55,7 @@ func (s *Knowledge) ListOntology(ctx context.Context, actor Principal, projectID
 }
 
 func (s *Knowledge) PutOntology(ctx context.Context, actor Principal, value domain.OntologyType) error {
-	authorized, err := s.security.AuthorizeProject(ctx, actor, value.ProjectID, domain.ActionWrite)
+	authorizedPrincipal, err := s.security.AuthorizeProject(ctx, actor, value.ProjectID, domain.ActionWrite)
 	if err != nil {
 		return err
 	}
@@ -70,11 +70,11 @@ func (s *Knowledge) PutOntology(ctx context.Context, actor Principal, value doma
 	if err != nil {
 		return err
 	}
-	if err := validateSchemaDefinition(value.Schema); err != nil {
-		return domain.NewError(domain.ErrorInvalidArgument, err)
+	if schemaErr := validateSchemaDefinition(value.Schema); schemaErr != nil {
+		return domain.NewError(domain.ErrorInvalidArgument, schemaErr)
 	}
 	value.Status, value.CreatedAt = "active", s.now().UTC()
-	return s.repository.PutOntology(ctx, value.ProjectID, value, audit(value.ProjectID, authorized, "ontology.put", value.Kind+"_type", value.Name, value.CreatedAt))
+	return s.repository.PutOntology(ctx, value.ProjectID, value, audit(value.ProjectID, authorizedPrincipal, "ontology.put", value.Kind+"_type", value.Name, value.CreatedAt))
 }
 
 func (s *Knowledge) Resolve(ctx context.Context, actor Principal, projectID, kind, raw, repository, file, version string) ([]domain.ResolutionCandidate, error) {

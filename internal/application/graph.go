@@ -113,7 +113,7 @@ func (s *Graph) CreateRelation(ctx context.Context, actor Principal, relation do
 		return domain.Relation{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("valid_until must follow valid_from"))
 	}
 	for index := range evidence {
-		if evidence[index].SourceType != "episode" && evidence[index].SourceType != "memory" && evidence[index].SourceType != "external" || evidence[index].SourceType != "external" && !domain.ValidID(evidence[index].SourceID) || len(evidence[index].Locator) > 4096 || len(evidence[index].Excerpt) > 8192 {
+		if (evidence[index].SourceType != "episode" && evidence[index].SourceType != "memory" && evidence[index].SourceType != "external") || (evidence[index].SourceType != "external" && !domain.ValidID(evidence[index].SourceID)) || len(evidence[index].Locator) > 4096 || len(evidence[index].Excerpt) > 8192 {
 			return domain.Relation{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("invalid evidence"))
 		}
 		evidence[index].ID, evidence[index].CreatedAt = newID(), now

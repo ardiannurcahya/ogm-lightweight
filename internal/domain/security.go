@@ -175,7 +175,7 @@ func ScopesAllow(scopes []Scope, action ProjectAction) bool {
 		return false
 	}
 	for _, scope := range scopes {
-		if scope == want || scope == ScopeWrite && want == ScopeRead {
+		if scope == want || (scope == ScopeWrite && want == ScopeRead) {
 			return true
 		}
 	}
