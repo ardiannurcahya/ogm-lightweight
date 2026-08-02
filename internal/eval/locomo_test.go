@@ -158,10 +158,6 @@ func TestLoCoMoRecallQuality(t *testing.T) {
 				t.Logf("Recall error for %q: %v", q, err)
 				continue
 			}
-			q := qa.Question
-			if len(q) > 50 {
-				q = q[:50]
-			}
 			if len(capsules) > 0 {
 				t.Logf("Recall hit: query=%s got %d capsules", query.Text[:min(len(query.Text), 40)], len(capsules))
 			}
