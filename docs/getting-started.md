@@ -49,7 +49,7 @@ export MEMORY_BOOTSTRAP_EMAIL=admin@example.com
 export MEMORY_BOOTSTRAP_PASSWORD='use-a-long-random-password'
 ogm-lightweight bootstrap -config /etc/ogm-lightweight/config.json
 unset MEMORY_BOOTSTRAP_EMAIL MEMORY_BOOTSTRAP_PASSWORD
-ogm-lightweight serve -config /etc/ogm-lightweight/config.json
+ogm-lm serve -config /etc/ogm-lightweight/config.json
 ```
 
 Install the same command under the VPS process manager for persistent startup.
@@ -96,6 +96,42 @@ curl --fail-with-body -X POST http://127.0.0.1:8080/v1/retrieval/recall \
 The recall response should contain the committed fact. Unset `OGM_API_KEY`
 after verification. See [Agent harness integration](agent-harness.md) for MCP
 client configuration and [OpenAPI](openapi.json) for the complete HTTP surface.
+
+## Connect An Agent Harness
+
+After the OGM engine is running through Docker, a release binary, a script, or
+HTTP, use the harness installer to connect an agent to that engine:
+
+```bash
+ogm-lm --h opencode
+ogm-lm --h claude-code
+```
+
+The shortcut previews by default. Add `--apply` after exporting an existing
+engine credential:
+
+```bash
+export OGM_API_KEY='<project-api-key>'
+export OGM_PROJECT_ID='<project-id>'
+ogm-lm --h opencode --engine binary --apply
+```
+
+Apply mode writes `~/.config/ogm-lightweight/env` with `0600` permissions,
+updates the harness MCP config when a known path exists, and installs an
+`ogm-memory` skill/policy file for supported local harnesses. It does not create
+an admin, project, API key, database, or engine process.
+
+Useful modes:
+
+```bash
+ogm-lm --h opencode --dry-run
+ogm-lm --h opencode --print
+ogm-lm --h opencode --apply
+ogm-lm harness doctor --harness opencode
+```
+
+See [Agent harness integration](agent-harness.md) for exact JSON snippets,
+supported harness aliases, and manual stdio configuration.
 
 ## Agent Workflow Example
 

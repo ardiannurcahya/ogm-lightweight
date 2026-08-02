@@ -80,7 +80,7 @@ jobs:
           version="${GITHUB_REF_NAME//\//-}"
           package="ogm-lightweight-${version}-${GOOS}-${GOARCH}"
           mkdir -p "dist/${package}"
-          go build -trimpath -ldflags="-s -w" -o "dist/${package}/ogm-lightweight${{ matrix.extension }}" ./cmd/server
+          go build -trimpath -ldflags="-s -w" -o "dist/${package}/ogm-lm${{ matrix.extension }}" ./cmd/server
           cp README.md config.example.json "dist/${package}/"
           cp -R docs "dist/${package}/docs"
           if [[ "${{ matrix.archive }}" == "zip" ]]; then

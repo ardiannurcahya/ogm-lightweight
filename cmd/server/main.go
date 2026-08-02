@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -18,27 +19,32 @@ import (
 )
 
 const usage = `Usage:
-  memory-server [serve] [-config path]
-  memory-server migrate [-config path]
-  memory-server bootstrap [-config path]
-  memory-server mcp [-config path]
-	  memory-server backup -out path [-config path]
-	  memory-server restore -from path -apply [-config path]
-	  memory-server integrity|checkpoint|fts-rebuild [-config path]
-	  memory-server vacuum -apply [-config path]
-	  memory-server export -project id -out path [-config path]
-	  memory-server import -in path -owner email [-project new-id] [-apply] [-config path]
-	  memory-server retention -older-than duration [-apply] [-config path]
-	  memory-server hold-create -project id -owner email -resource-type type -resource-id id -reason text [-config path]
-	  memory-server hold-list -project id -owner email [-config path]
-	  memory-server hold-release -project id -owner email -hold id [-config path]
-  memory-server -migrate [-config path]
+  ogm-lm [serve] [-config path]
+  ogm-lm migrate [-config path]
+  ogm-lm bootstrap [-config path]
+  ogm-lm mcp [-config path]
+	  ogm-lm --h harness [--dry-run|--print|--apply] [-config path]
+	  ogm-lm harness install --harness name [--engine binary|docker|script|http] [--dry-run|--print|--apply] [-config path]
+	  ogm-lm harness print --harness name [--engine binary|docker|script|http] [-config path]
+	  ogm-lm harness doctor --harness name [--engine binary|docker|script|http] [-config path]
+	  ogm-lm backup -out path [-config path]
+	  ogm-lm restore -from path -apply [-config path]
+	  ogm-lm integrity|checkpoint|fts-rebuild [-config path]
+	  ogm-lm vacuum -apply [-config path]
+	  ogm-lm export -project id -out path [-config path]
+	  ogm-lm import -in path -owner email [-project new-id] [-apply] [-config path]
+	  ogm-lm retention -older-than duration [-apply] [-config path]
+	  ogm-lm hold-create -project id -owner email -resource-type type -resource-id id -reason text [-config path]
+	  ogm-lm hold-list -project id -owner email [-config path]
+	  ogm-lm hold-release -project id -owner email -hold id [-config path]
+  ogm-lm -migrate [-config path]
 
 Commands:
   serve    start the server (default)
   migrate  apply database migrations and exit
   bootstrap  create the initial administrator from protected environment input
   mcp        serve MCP over stdio using protected environment credentials
+	  harness    install, print, or diagnose local agent harness MCP configuration
 	  backup     create an online-safe standalone SQLite backup
 	  restore    stopped-only validated restore; requires -apply and preserves .pre-restore database
 	  integrity  validate SQLite pages and foreign keys
@@ -60,6 +66,7 @@ type dependencies struct {
 	migrate     func(context.Context, config.Config, *slog.Logger) error
 	bootstrap   func(context.Context, config.Config, string, string, *slog.Logger) error
 	mcp         func(context.Context, config.Config, io.Reader, io.Writer, string, string, *slog.Logger) error
+	harness     func(context.Context, config.Config, serverruntime.HarnessOptions, io.Writer, *slog.Logger) error
 	maintenance func(context.Context, config.Config, serverruntime.MaintenanceOptions, io.Writer, *slog.Logger) error
 }
 
@@ -75,6 +82,14 @@ type command struct {
 	resourceID   string
 	reason       string
 	holdID       string
+	harness      string
+	engine       string
+	endpoint     string
+	engineCmd    string
+	harnessMode  serverruntime.HarnessMode
+	scope        string
+	dryRun       bool
+	printOnly    bool
 }
 
 func main() {
@@ -86,6 +101,7 @@ func main() {
 		migrate:     serverruntime.Migrate,
 		bootstrap:   serverruntime.Bootstrap,
 		mcp:         serverruntime.MCP,
+		harness:     serverruntime.Harness,
 		maintenance: serverruntime.Maintenance,
 	}))
 }
@@ -102,10 +118,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 		return 2
 	}
 
-	cfg, err := deps.load(cmd.configFile)
-	if err != nil {
-		fmt.Fprintf(stderr, "configuration error: %v\n", err)
-		return 1
+	if cmd.name == "harness" && cmd.configFile == "" {
+		cmd.configFile = defaultHarnessConfigPath()
+	}
+	harnessCommand := cmd.name == "harness"
+	cfg := config.Default()
+	if !harnessCommand {
+		var err error
+		cfg, err = deps.load(cmd.configFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "configuration error: %v\n", err)
+			return 1
+		}
 	}
 	logOutput := stderr
 	if cmd.name == "serve" {
@@ -148,6 +172,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 			logger.Error("MCP stdio stopped", "operation", "mcp.stdio", "result", "failed")
 			return 1
 		}
+	case "harness":
+		options := serverruntime.HarnessOptions{Mode: cmd.harnessMode, Harness: normalizeHarnessCLI(cmd.harness), Engine: normalizeHarnessEngineCLI(cmd.engine), Endpoint: cmd.endpoint, Command: cmd.engineCmd, Scope: cmd.scope, Project: cmd.projectID, ConfigPath: cmd.configFile, Apply: cmd.apply, DryRun: cmd.dryRun, BinaryName: "ogm-lm"}
+		if cmd.printOnly {
+			options.Mode = serverruntime.HarnessModePrint
+		}
+		if err := deps.harness(ctx, cfg, options, stdout, logger); err != nil {
+			fmt.Fprintf(stderr, "harness error: %v\n", err)
+			logger.Error("harness setup failed", "operation", "harness."+string(options.Mode), "result", "failed")
+			return 1
+		}
 	default:
 		options := serverruntime.MaintenanceOptions{Operation: cmd.name, Path: cmd.path, ProjectID: cmd.projectID, OwnerEmail: cmd.ownerEmail, OlderThan: cmd.olderThan, Apply: cmd.apply, ResourceType: cmd.resourceType, ResourceID: cmd.resourceID, Reason: cmd.reason, HoldID: cmd.holdID}
 		if err := deps.maintenance(ctx, cfg, options, stdout, logger); err != nil {
@@ -159,6 +193,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 }
 
 func parseCommand(args []string) (command, bool, bool) {
+	if len(args) > 0 && args[0] == "--h" {
+		return parseHarnessShortcut(args[1:])
+	}
 	if len(args) > 0 {
 		if args[0] == "" {
 			return command{}, false, false
@@ -168,6 +205,8 @@ func parseCommand(args []string) (command, bool, bool) {
 			return command{}, true, true
 		case "serve", "migrate", "bootstrap", "mcp", "backup", "restore", "integrity", "checkpoint", "fts-rebuild", "vacuum", "export", "import", "retention", "hold-create", "hold-list", "hold-release":
 			return parseFlags(args[0], args[1:], false)
+		case "harness":
+			return parseHarnessCommand(args[1:])
 		default:
 			if args[0][0] != '-' {
 				return command{}, false, false
@@ -175,6 +214,69 @@ func parseCommand(args []string) (command, bool, bool) {
 		}
 	}
 	return parseFlags("serve", args, true)
+}
+
+func parseHarnessShortcut(args []string) (command, bool, bool) {
+	if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+		return command{}, false, false
+	}
+	cmd, help, valid := parseHarnessFlags("install", args[1:])
+	cmd.harness = args[0]
+	return cmd, help, valid
+}
+
+func parseHarnessCommand(args []string) (command, bool, bool) {
+	if len(args) == 0 {
+		return command{}, false, false
+	}
+	subcommand := args[0]
+	if subcommand == "help" || subcommand == "-h" || subcommand == "--help" || subcommand == "-help" {
+		return command{}, true, true
+	}
+	switch subcommand {
+	case "install", "print", "doctor":
+		return parseHarnessFlags(subcommand, args[1:])
+	default:
+		return command{}, false, false
+	}
+}
+
+func parseHarnessFlags(subcommand string, args []string) (command, bool, bool) {
+	flags := flag.NewFlagSet("harness "+subcommand, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configFile := flags.String("config", "", "")
+	harness := flags.String("harness", "", "")
+	engine := flags.String("engine", "binary", "")
+	endpoint := flags.String("endpoint", "", "")
+	engineCommand := flags.String("command", "", "")
+	scope := flags.String("scope", "user", "")
+	project := flags.String("project", "default", "")
+	dryRun := flags.Bool("dry-run", false, "")
+	printOnly := flags.Bool("print", false, "")
+	apply := flags.Bool("apply", false, "")
+	if err := flags.Parse(args); err != nil {
+		return command{}, errors.Is(err, flag.ErrHelp), errors.Is(err, flag.ErrHelp)
+	}
+	if flags.NArg() != 0 || *scope != "user" {
+		return command{}, false, false
+	}
+	mode := serverruntime.HarnessMode(subcommand)
+	if mode == "install" {
+		mode = serverruntime.HarnessModeInstall
+	}
+	if mode == "print" {
+		mode = serverruntime.HarnessModePrint
+	}
+	if mode == "doctor" {
+		mode = serverruntime.HarnessModeDoctor
+	}
+	if *harness == "" && subcommand != "install" {
+		return command{}, false, false
+	}
+	if *dryRun && *apply || *printOnly && *apply || *printOnly && *dryRun {
+		return command{}, false, false
+	}
+	return command{name: "harness", configFile: *configFile, harness: *harness, engine: *engine, endpoint: *endpoint, engineCmd: *engineCommand, harnessMode: mode, scope: *scope, projectID: *project, apply: *apply, dryRun: *dryRun, printOnly: *printOnly}, false, true
 }
 
 func parseFlags(name string, args []string, legacy bool) (command, bool, bool) {
@@ -242,4 +344,29 @@ func parseFlags(name string, args []string, legacy bool) (command, bool, bool) {
 		return command{}, false, false
 	}
 	return command{name: name, configFile: *configFile, path: selectedPath, projectID: *projectID, ownerEmail: *ownerEmail, olderThan: *olderThan, apply: *apply, resourceType: *resourceType, resourceID: *resourceID, reason: *reason, holdID: *holdID}, false, true
+}
+
+func defaultHarnessConfigPath() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "ogm-lightweight", "config.json")
+	}
+	return filepath.Join(".", "ogm-lightweight", "config.json")
+}
+
+func normalizeHarnessCLI(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "claude", "claudecode", "claude_code":
+		return "claude-code"
+	default:
+		return strings.ToLower(strings.TrimSpace(value))
+	}
+}
+
+func normalizeHarnessEngineCLI(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "local":
+		return "binary"
+	default:
+		return strings.ToLower(strings.TrimSpace(value))
+	}
 }

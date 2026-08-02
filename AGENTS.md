@@ -62,12 +62,13 @@ Release binaries for macOS, Linux, and Windows are built only by GitHub Actions.
 
 ## Server Subcommands
 
-The binary supports multiple subcommands (see `cmd/server/main.go`):
+The release binary is named `ogm-lm` and supports multiple subcommands (see `cmd/server/main.go`):
 
 - `serve` (default) - start HTTP server
 - `migrate` - apply migrations and exit
 - `bootstrap` - create initial administrator (requires `MEMORY_BOOTSTRAP_EMAIL` and `MEMORY_BOOTSTRAP_PASSWORD` env vars)
 - `mcp` - serve MCP over stdio (requires `MEMORY_MCP_CREDENTIAL` and `MEMORY_MCP_PROJECT_ID` env vars)
+- `harness install`, `harness print`, `harness doctor` - configure or diagnose local MCP harness integrations; shortcut `--h <harness>` previews `harness install`
 - `backup`, `restore`, `integrity`, `checkpoint`, `fts-rebuild`, `vacuum` - database maintenance
 - `export`, `import`, `retention` - data lifecycle
 - `hold-create`, `hold-list`, `hold-release` - legal holds

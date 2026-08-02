@@ -263,6 +263,75 @@ func TestMCPUsesProtectedEnvironmentAndKeepsProtocolOnStdout(t *testing.T) {
 	}
 }
 
+func TestHarnessShortcutPrintKeepsPreviewSideEffectFree(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", directory)
+	deps := stubDependencies()
+	loaded := false
+	deps.load = func(string) (config.Config, error) {
+		loaded = true
+		return config.Default(), nil
+	}
+	called := false
+	deps.harness = func(_ context.Context, _ config.Config, options serverruntime.HarnessOptions, output io.Writer, _ *slog.Logger) error {
+		called = true
+		if options.Harness != "opencode" || options.Mode != serverruntime.HarnessModePrint || options.Apply {
+			t.Fatalf("harness options = %+v", options)
+		}
+		_, _ = output.Write([]byte("snippet\n"))
+		return nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"--h", "opencode", "--print"}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("run code = %d stderr = %q", code, stderr.String())
+	}
+	if !called || loaded || stdout.String() != "snippet\n" {
+		t.Fatalf("called=%t loaded=%t stdout=%q", called, loaded, stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(directory, "ogm-lightweight", "config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview created config: %v", err)
+	}
+}
+
+func TestHarnessApplyDispatchesWithoutProvisioningEngine(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", directory)
+	deps := stubDependencies()
+	loaded := false
+	deps.load = func(string) (config.Config, error) {
+		loaded = true
+		return config.Default(), nil
+	}
+	called := false
+	deps.harness = func(_ context.Context, got config.Config, options serverruntime.HarnessOptions, _ io.Writer, _ *slog.Logger) error {
+		called = true
+		if options.Harness != "claude-code" || options.Engine != "docker" || options.Mode != serverruntime.HarnessModeInstall || !options.Apply || options.Project != "default" {
+			t.Fatalf("harness options = %+v", options)
+		}
+		if got.Database.Path != "memory.db" {
+			t.Fatalf("database config = %+v", got.Database)
+		}
+		return nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"harness", "install", "--harness", "claude", "--engine", "docker", "--apply"}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("run code = %d stderr = %q", code, stderr.String())
+	}
+	if !called || loaded {
+		t.Fatalf("called=%t loaded=%t", called, loaded)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "ogm-lightweight", "config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("harness install provisioned engine config: %v", err)
+	}
+}
+
+func TestHarnessRejectsConflictingModes(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"--h", "opencode", "--dry-run", "--apply"}, &stdout, &stderr, stubDependencies()); code != 2 {
+		t.Fatalf("run code = %d, want 2", code)
+	}
+}
+
 func TestMaintenanceKeepsMachineOutputSeparateFromLogs(t *testing.T) {
 	deps := stubDependencies()
 	deps.maintenance = func(_ context.Context, _ config.Config, _ serverruntime.MaintenanceOptions, output io.Writer, logger *slog.Logger) error {
@@ -286,6 +355,9 @@ func stubDependencies() dependencies {
 		migrate:   func(context.Context, config.Config, *slog.Logger) error { return nil },
 		bootstrap: func(context.Context, config.Config, string, string, *slog.Logger) error { return nil },
 		mcp: func(context.Context, config.Config, io.Reader, io.Writer, string, string, *slog.Logger) error {
+			return nil
+		},
+		harness: func(context.Context, config.Config, serverruntime.HarnessOptions, io.Writer, *slog.Logger) error {
 			return nil
 		},
 		maintenance: func(context.Context, config.Config, serverruntime.MaintenanceOptions, io.Writer, *slog.Logger) error {

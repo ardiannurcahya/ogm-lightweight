@@ -27,6 +27,65 @@ entity detail. Responses are bounded to 1 MiB. `memory_inspect` returns stored
 provenance and explain fields, never system prompts, model prompts, credentials,
 or configured secrets.
 
+## One-Line Harness Connector
+
+Run the OGM engine first using Docker, a release binary, a local script, or a
+separate HTTP service. The `harness` command installs only the agent-side MCP
+connector and memory skill/policy config for that existing engine.
+
+The short form is:
+
+```bash
+ogm-lm --h opencode
+ogm-lm --h claude-code
+```
+
+The short form is an alias for the explicit command:
+
+```bash
+ogm-lm harness install --harness opencode
+ogm-lm harness install --harness claude-code
+```
+
+Apply mode performs these steps:
+
+1. Read `OGM_API_KEY` and `OGM_PROJECT_ID` from the shell environment.
+2. Store those values in `~/.config/ogm-lightweight/env` with `0600`
+   permissions, never inside harness JSON.
+3. Add or update the target harness MCP server entry.
+4. Install an `ogm-memory` skill/policy file for harnesses with a known local
+   skill location.
+5. Emit the expected OGM memory tool list so the agent can use the engine.
+
+It does not bootstrap admins, create projects, create API keys, migrate the
+database, or start the engine. Those belong to the engine setup flow.
+
+Supported safe modes:
+
+```bash
+ogm-lm harness install --harness opencode --dry-run
+ogm-lm harness print --harness claude-code
+ogm-lm harness doctor --harness opencode
+ogm-lm harness install --harness opencode --apply
+```
+
+`--dry-run` and the default install preview do not write files or load the
+database. `--print` emits only the MCP JSON snippet. `--apply` writes the env
+file and supported harness config. `doctor` verifies `OGM_API_KEY`,
+`OGM_PROJECT_ID`, the selected harness target, skill path, and tool list.
+
+Supported harness names are `opencode`, `claude-code` (aliases: `claude`,
+`claudecode`), `hermes`, `stdio`, and `http`.
+
+Supported engine modes are `binary`, `docker`, `script`, and `http`:
+
+```bash
+ogm-lm --h opencode --engine binary --apply
+ogm-lm --h opencode --engine docker --apply
+ogm-lm --h claude-code --engine script --command './scripts/ogm-mcp.sh' --apply
+ogm-lm harness print --harness http --engine http --endpoint http://127.0.0.1:8080/mcp
+```
+
 ## Stdio
 
 The `mcp` command opens no network listener and exits cleanly on EOF, shutdown,
@@ -37,7 +96,7 @@ variables, not command arguments:
 ```bash
 export MEMORY_MCP_CREDENTIAL='<project-api-key-or-access-token>'
 export MEMORY_MCP_PROJECT_ID='<project-id>'
-memory-server mcp -config /path/to/config.json
+ogm-lm mcp -config /path/to/config.json
 ```
 
 ### OpenCode
@@ -47,7 +106,7 @@ memory-server mcp -config /path/to/config.json
   "mcp": {
     "ogm": {
       "type": "local",
-      "command": ["memory-server", "mcp", "-config", "/path/to/config.json"],
+      "command": ["ogm-lm", "mcp", "-config", "/path/to/config.json"],
       "environment": {
         "MEMORY_MCP_CREDENTIAL": "{env:OGM_API_KEY}",
         "MEMORY_MCP_PROJECT_ID": "{env:OGM_PROJECT_ID}"
@@ -63,7 +122,7 @@ memory-server mcp -config /path/to/config.json
 {
   "mcpServers": {
     "ogm": {
-      "command": "memory-server",
+      "command": "ogm-lm",
       "args": ["mcp", "-config", "/path/to/config.json"],
       "env": {
         "MEMORY_MCP_CREDENTIAL": "${OGM_API_KEY}",
@@ -80,7 +139,7 @@ memory-server mcp -config /path/to/config.json
 {
   "mcpServers": {
     "ogm": {
-      "command": "memory-server",
+      "command": "ogm-lm",
       "args": ["mcp", "-config", "/path/to/config.json"],
       "env": {
         "MEMORY_MCP_CREDENTIAL": "${OGM_API_KEY}",
