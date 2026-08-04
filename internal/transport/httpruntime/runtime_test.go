@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -81,8 +84,50 @@ func TestPanicRecoveryIsStructuredAndSafe(t *testing.T) {
 	}))
 	response := performRequest(runtime, http.MethodGet, "/panic", nil)
 	assertResponse(t, response, http.StatusInternalServerError, `"code":"internal"`)
-	if strings.Contains(response.Body.String(), privatePanic) || strings.Contains(logs.String(), privatePanic) {
-		t.Fatal("panic value was exposed")
+	if strings.Contains(response.Body.String(), privatePanic) {
+		t.Fatal("panic value was exposed in the response body")
+	}
+	if !strings.Contains(logs.String(), privatePanic) {
+		t.Fatal("panic value was not logged for diagnosis")
+	}
+}
+
+func TestPanicAfterHeadersWrittenClosesConnection(t *testing.T) {
+	privatePanic := "boom after headers"
+	var logs bytes.Buffer
+	runtime := newTestRuntime(&logs, &readinessStub{}, time.Second, 1024)
+	runtime.Handle(http.MethodGet, "/panic-after-write", http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write([]byte("partial"))
+		_ = http.NewResponseController(writer).Flush()
+		panic(privatePanic)
+	}))
+	server := httptest.NewServer(runtime)
+	defer server.Close()
+
+	address := strings.TrimPrefix(server.URL, "http://")
+	connection, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	defer connection.Close()
+	if _, err := fmt.Fprintf(connection, "GET /panic-after-write HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", address); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(connection), &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("ReadResponse() error = %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (headers were committed before the panic)", response.StatusCode)
+	}
+	content, err := io.ReadAll(response.Body)
+	if err == nil {
+		t.Fatalf("connection stayed open with truncated body %q; want premature close", string(content))
+	}
+	if !strings.Contains(logs.String(), privatePanic) {
+		t.Fatalf("panic value was not logged: %s", logs.String())
 	}
 }
 
@@ -240,6 +285,31 @@ func TestResponseWriterDoesNotExposeRawWriter(t *testing.T) {
 	response := performRequest(runtime, http.MethodGet, "/unwrap", nil)
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", response.Code)
+	}
+}
+
+func TestWriteJSONMarshalFailureReturnsSafeErrorBeforeHeaders(t *testing.T) {
+	runtime := newTestRuntime(&bytes.Buffer{}, &readinessStub{}, time.Second, 1024)
+	runtime.Handle(http.MethodGet, "/bad-json", http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writeJSON(writer, http.StatusOK, map[string]any{"value": make(chan int)})
+	}))
+	response := performRequest(runtime, http.MethodGet, "/bad-json", nil)
+	assertResponse(t, response, http.StatusInternalServerError, `"code":"internal"`)
+}
+
+func TestWriteJSONWriteFailureIsLoggedAtWarn(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	writer := &failingResponseWriter{header: make(http.Header), writeErr: errors.New("write failed")}
+	writer.header.Set(RequestIDHeader, "request-42")
+	writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
+	if !strings.Contains(logs.String(), `"msg":"write JSON response failed"`) ||
+		!strings.Contains(logs.String(), `"request_id":"request-42"`) ||
+		!strings.Contains(logs.String(), `"error":"write failed"`) {
+		t.Fatalf("write failure was not logged at warn with request id: %s", logs.String())
 	}
 }
 

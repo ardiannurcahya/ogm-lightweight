@@ -91,8 +91,18 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	defer database.Close()
-	if err := database.Initialize(ctx, cfg.Database.AutoMigrate); err != nil && !errors.Is(err, storesqlite.ErrMigrationNeeded) {
-		return err
+	if err := database.Initialize(ctx, cfg.Database.AutoMigrate); err != nil {
+		if errors.Is(err, storesqlite.ErrMigrationNeeded) {
+			// auto_migrate=false with pending migrations is the documented
+			// local-dev path: keep serving, but make the stale schema visible.
+			logger.Warn("database migrations are pending; data-plane endpoints may fail until ogm-lm migrate runs",
+				"operation", "server.run",
+				"auto_migrate", cfg.Database.AutoMigrate,
+				"result", "migration_pending",
+			)
+		} else {
+			return err
+		}
 	}
 	if cfg.Database.AutoMigrate {
 		if err := operationLock.Downgrade(); err != nil {

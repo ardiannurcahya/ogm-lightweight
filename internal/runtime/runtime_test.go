@@ -81,6 +81,7 @@ func TestRunServesNotReadyAndRefusesMigrationWhileActive(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- Run(ctx, cfg, logger) }()
 	waitForLog(t, &output, "server started")
+	waitForLog(t, &output, "migrations are pending")
 
 	response, err := http.Get("http://" + address + "/ready")
 	if err != nil {
@@ -255,6 +256,20 @@ func TestServeHTTPForcesCloseAfterShutdownTimeout(t *testing.T) {
 	cancel()
 	if err := <-result; err == nil || !strings.Contains(err.Error(), "drain HTTP server") {
 		t.Fatalf("serveHTTP() error = %v, want bounded drain error", err)
+	}
+}
+
+func TestMaintenanceRequiresApplyForDestructiveOperations(t *testing.T) {
+	for _, operation := range []string{"restore", "vacuum"} {
+		t.Run(operation, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Database.Path = filepath.Join(t.TempDir(), "maintenance.db")
+			logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+			err := Maintenance(context.Background(), cfg, MaintenanceOptions{Operation: operation}, &bytes.Buffer{}, logger)
+			if err == nil || !strings.Contains(err.Error(), "requires -apply") {
+				t.Fatalf("Maintenance(%s, apply=false) error = %v, want requires -apply", operation, err)
+			}
+		})
 	}
 }
 

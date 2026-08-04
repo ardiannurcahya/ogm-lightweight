@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -27,6 +28,11 @@ type MaintenanceOptions struct {
 }
 
 func Maintenance(ctx context.Context, cfg config.Config, options MaintenanceOptions, output io.Writer, logger *slog.Logger) error {
+	if options.Operation == "restore" || options.Operation == "vacuum" {
+		if !options.Apply {
+			return fmt.Errorf("%s requires -apply", options.Operation)
+		}
+	}
 	shared := options.Operation == "backup" || options.Operation == "integrity" || options.Operation == "checkpoint" || options.Operation == "export"
 	var operationLock *storesqlite.OperationLock
 	var err error

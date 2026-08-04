@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +22,10 @@ import (
 	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
 )
 
-const RequestIDHeader = "X-Request-ID"
+const (
+	RequestIDHeader    = "X-Request-ID"
+	maxPanicStackBytes = 64 << 10
+)
 
 type Options struct {
 	MaxBodyBytes   int64
@@ -100,20 +105,41 @@ func (r *Runtime) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set(RequestIDHeader, requestID)
 	response := newTrackedResponse(writer, ctx, requestID)
 	var panicValue any
+	var panicStack []byte
 	func() {
-		defer func() { panicValue = recover() }()
+		defer func() {
+			panicValue = recover()
+			if panicValue != nil {
+				stack := debug.Stack()
+				if len(stack) > maxPanicStackBytes {
+					stack = stack[:maxPanicStackBytes]
+				}
+				panicStack = stack
+			}
+		}()
 		r.dispatch(response, request, state)
 	}()
 
 	result := "success"
 	if panicValue != nil {
-		r.logger.Error("handler panic recovered", "request_id", requestID)
+		r.logger.Error("handler panic recovered",
+			"request_id", requestID,
+			"method", request.Method,
+			"route", state.pattern,
+			"panic", fmt.Sprintf("%v", panicValue),
+			"stack", string(panicStack),
+		)
 		if !response.wroteHeader {
 			response.reset(requestID)
 			response.allowExpired = true
 			writePublicError(response, requestID, http.StatusInternalServerError, string(domain.ErrorInternal), "internal server error")
+			result = "internal"
+		} else {
+			// Headers and a partial body are already committed; a status change
+			// is impossible. Re-raise so net/http closes the connection instead
+			// of delivering a truncated 200 body.
+			panic(panicValue)
 		}
-		result = "internal"
 	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		if !response.wroteHeader {
 			response.reset(requestID)
@@ -271,9 +297,22 @@ func writePublicError(writer http.ResponseWriter, requestID string, status int, 
 }
 
 func writeJSON(writer http.ResponseWriter, status int, value any) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		// The value cannot be encoded: fail with a safe generic 500 before any
+		// success header is committed instead of shipping a truncated 200 body.
+		writePublicError(writer, writer.Header().Get(RequestIDHeader), http.StatusInternalServerError, string(domain.ErrorInternal), "internal server error")
+		return
+	}
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writer.WriteHeader(status)
-	_ = json.NewEncoder(writer).Encode(value)
+	if _, err := writer.Write(append(encoded, '\n')); err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		slog.Warn("write JSON response failed",
+			"request_id", writer.Header().Get(RequestIDHeader),
+			"status", status,
+			"error", err,
+		)
+	}
 }
 
 type trackedResponse struct {
