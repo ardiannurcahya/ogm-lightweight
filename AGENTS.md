@@ -12,6 +12,7 @@ Keep dependency direction explicit:
 - SQLite is the only required MVP datastore. External model and embedding providers are optional.
 - Episodes are immutable. Corrections use invalidation or supersession.
 - Never call an external provider while a SQLite write transaction is open.
+- Domain purity is enforced by a test: `internal/domain/architecture_test.go` fails `go test ./...` if any non-test domain file imports `database/sql`, `net/http`, transport or infrastructure packages, SQLite drivers, or provider SDKs.
 
 ## Developer Commands
 
@@ -52,6 +53,8 @@ MCP integration tests:
 sh scripts/test-mcp-integration.sh
 ```
 
+SQLite is `modernc.org/sqlite` (pure Go); CI builds with `CGO_ENABLED=0` — no C toolchain needed. Heavy LoCoMo/BEAM evaluation is `sh scripts/eval-benchmark.sh` (long running); `scripts/test-acceptance.sh` is the light CI acceptance suite.
+
 Local startup:
 
 ```bash
@@ -68,7 +71,7 @@ The release binary is named `ogm-lm` and supports multiple subcommands (see `cmd
 - `migrate` - apply migrations and exit
 - `bootstrap` - create initial administrator (requires `MEMORY_BOOTSTRAP_EMAIL` and `MEMORY_BOOTSTRAP_PASSWORD` env vars)
 - `mcp` - serve MCP over stdio (requires `MEMORY_MCP_CREDENTIAL` and `MEMORY_MCP_PROJECT_ID` env vars)
-- `harness install`, `harness print`, `harness doctor` - configure or diagnose local MCP harness integrations; shortcut `--h <harness>` previews `harness install`
+- `harness install`, `harness print`, `harness doctor` - configure or diagnose local MCP harness integrations; shortcut `--h <harness>` previews `harness install` — `--apply` requires `OGM_API_KEY` and `OGM_PROJECT_ID` env vars and an already-running engine (the connector never bootstraps admins, projects, keys, or migrations).
 - `backup`, `restore`, `integrity`, `checkpoint`, `fts-rebuild`, `vacuum` - database maintenance
 - `export`, `import`, `retention` - data lifecycle
 - `hold-create`, `hold-list`, `hold-release` - legal holds
@@ -96,8 +99,9 @@ Use protected environment injection for secrets. Configuration errors identify t
 | `cmd/server/` | Binary entrypoint with all subcommands |
 | `internal/application/` | Business logic services |
 | `internal/domain/` | Domain types and errors (no external imports) |
+| `internal/repository/` | Project-scoped persistence interfaces consumed by application services (implemented under `internal/infrastructure/sqlite/`) |
 | `internal/infrastructure/sqlite/` | SQLite adapter, migrations, repositories |
-| `internal/transport/` | REST, MCP, HTTP runtime transports |
+| `internal/transport/rest/`, `internal/transport/mcp/`, `internal/transport/httpruntime/` | REST handlers, MCP server, shared HTTP runtime |
 | `internal/runtime/` | Server lifecycle and maintenance orchestration |
 | `internal/config/` | Configuration loading and validation |
 | `internal/auth/` | Authentication and authorization |
