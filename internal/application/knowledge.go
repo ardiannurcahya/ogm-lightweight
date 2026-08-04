@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strings"
@@ -31,10 +32,11 @@ type Knowledge struct {
 	provider   extraction.Provider
 	enabled    bool
 	now        func() time.Time
+	logger     *slog.Logger
 }
 
 func NewKnowledge(repository repository.Knowledge, memory repository.Memory, security *Security, provider extraction.Provider, enabled bool) *Knowledge {
-	return &Knowledge{repository: repository, memory: memory, security: security, provider: provider, enabled: enabled, now: time.Now}
+	return &Knowledge{repository: repository, memory: memory, security: security, provider: provider, enabled: enabled, now: time.Now, logger: slog.Default()}
 }
 
 func (s *Knowledge) ListOntology(ctx context.Context, actor Principal, projectID string) ([]domain.OntologyType, error) {
@@ -161,8 +163,14 @@ func (s *Knowledge) ExtractMemory(ctx context.Context, actor Principal, projectI
 	if idempotencyKey == "" || len(idempotencyKey) > 200 {
 		return domain.ExtractionRecord{}, false, domain.NewError(domain.ErrorInvalidArgument, errors.New("idempotency key is required"))
 	}
-	if existing, lookupErr := s.repository.ExtractionByKey(ctx, projectID, memoryID, detail.Memory.Version, s.provider.Name(), s.provider.Model(), extraction.PromptVersion, extraction.SchemaVersion, idempotencyKey); lookupErr == nil {
+	existing, lookupErr := s.repository.ExtractionByKey(ctx, projectID, memoryID, detail.Memory.Version, s.provider.Name(), s.provider.Model(), extraction.PromptVersion, extraction.SchemaVersion, idempotencyKey)
+	if lookupErr == nil {
 		return existing, true, nil
+	}
+	var missing *domain.Error
+	if !errors.As(lookupErr, &missing) || missing.Code() != domain.ErrorNotFound {
+		s.logger.Warn("extraction dedup lookup failed", "memory_id", memoryID, "idempotency_key", idempotencyKey, "error", lookupErr)
+		return domain.ExtractionRecord{}, false, lookupErr
 	}
 	result, err := s.provider.Extract(ctx, extraction.Request{MemoryID: memoryID, IdempotencyKey: idempotencyKey, Type: detail.Memory.Type, Content: detail.Memory.Content})
 	if err != nil {
@@ -189,8 +197,14 @@ func (s *Knowledge) ExtractMemory(ctx context.Context, actor Principal, projectI
 	digest := sha256.Sum256(encoded)
 	record := domain.ExtractionRecord{ID: newID(), ProjectID: projectID, MemoryID: memoryID, Provider: s.provider.Name(), Model: s.provider.Model(), PromptVersion: extraction.PromptVersion, SchemaVersion: extraction.SchemaVersion, MemoryVersion: detail.Memory.Version, IdempotencyKey: idempotencyKey, ResultHash: hex.EncodeToString(digest[:]), CreatedAt: now}
 	if err := s.repository.PersistExtraction(ctx, projectID, detail.Memory, record, result, audit(projectID, authorized, "memory.extract", "memory", memoryID, now)); err != nil {
-		if existing, lookupErr := s.repository.ExtractionByKey(ctx, projectID, memoryID, detail.Memory.Version, s.provider.Name(), s.provider.Model(), extraction.PromptVersion, extraction.SchemaVersion, idempotencyKey); lookupErr == nil {
+		existing, lookupErr := s.repository.ExtractionByKey(ctx, projectID, memoryID, detail.Memory.Version, s.provider.Name(), s.provider.Model(), extraction.PromptVersion, extraction.SchemaVersion, idempotencyKey)
+		if lookupErr == nil {
 			return existing, true, nil
+		}
+		var missing *domain.Error
+		if !errors.As(lookupErr, &missing) || missing.Code() != domain.ErrorNotFound {
+			s.logger.Warn("extraction dedup confirmation failed", "memory_id", memoryID, "idempotency_key", idempotencyKey, "error", lookupErr)
+			return domain.ExtractionRecord{}, false, lookupErr
 		}
 		return domain.ExtractionRecord{}, false, err
 	}
