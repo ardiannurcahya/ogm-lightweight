@@ -1,0 +1,16 @@
+# Normalize line endings to LF for all tracked text files.
+# Files committed with CRLF in the index are not renormalized by these rules;
+# convert them explicitly with `git add --renormalize` or a dedicated commit.
+*.sql text eol=lf
+*.sh text eol=lf
+*.go text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+*.gitignore text eol=lf
+.dockerignore text eol=lf
+Dockerfile text eol=lf
+.gitattributes text eol=lf
