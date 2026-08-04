@@ -6,6 +6,37 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-08-04
+
+### Fixed
+
+- Added rate-limited password login for REST and admin console (per-account and per-IP token buckets, generic 429 responses).
+- Bounded MCP session request-ID tracking; duplicates are rejected only while outstanding and IDs are released when requests complete.
+- Validated archive import; non-object memory and episode JSON is now rejected while export stays lenient with a warning.
+- Recall no longer silently degrades on corrupt stored JSON (warn and continue).
+- Logged previously swallowed best-effort security writes (audit records, API-key touch, refresh revocation, admin logout).
+- Added best-effort rollback after a failed COMMIT and bounded SQLite connection lifetime.
+- Surfaced WAL checkpoint results on hard delete when physical erasure may be incomplete.
+- Made response encoding and template rendering failure-safe with logging.
+- Panic recovery now logs the panic value and closes connections on partial writes.
+- Retention now purges aged stale memories.
+- Extraction deduplication calls external providers only on genuine not-found errors.
+- Restore and vacuum now reject a missing apply flag at the runtime layer.
+- Token-bucket refills are robust to backward clock jumps.
+
+### Changed
+
+- Startup logs a warning when migrations are pending and auto-migrate is disabled.
+- Admin logout surfaces server-side session revocation failure while still clearing cookies.
+- Login rate-limit tier is stricter than the general API-key tier.
+
+### Verified
+
+- go vet ./...
+- go test ./... (173 tests passing on the verification host, 5 pre-existing Windows-only environment failures outside these changes).
+- gofmt clean on all files modified by this release.
+- go test -race ./... and sh scripts/test-acceptance.sh confirmed by CI on Linux.
+
 ## [0.1.0] - 2026-08-02
 
 ### Added
