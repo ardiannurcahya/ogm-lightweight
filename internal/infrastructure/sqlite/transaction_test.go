@@ -67,28 +67,46 @@ func TestEntitySplitFailureRollsBackAllResolutionWrites(t *testing.T) {
 	}
 }
 
-func TestCompleteTransactionNeverRollsBackAfterCommitAttempt(t *testing.T) {
+// The commit-uncertainty contract is preserved: when COMMIT returns an error
+// the transaction outcome is unknown, so the original commit error is the only
+// reported cause. CompleteTransaction additionally attempts a best-effort
+// rollback so a SQLite transaction left open by the failed COMMIT is released
+// before the connection returns to the pool; for a transaction that already
+// ended (commit actually took effect), the rollback is a no-op returning
+// ErrTxDone, which is safe to ignore.
+func TestCompleteTransactionAttemptsBestEffortRollbackAfterCommitError(t *testing.T) {
 	wantCommitError := errors.New("uncertain commit")
 	tests := []struct {
-		name      string
-		commitErr error
-		wantErr   bool
+		name        string
+		commitErr   error
+		rollbackErr error
+		wantErr     bool
 	}{
 		{name: "commit succeeds"},
 		{name: "commit returns error", commitErr: wantCommitError, wantErr: true},
+		{name: "commit error with ErrTxDone rollback", commitErr: wantCommitError, rollbackErr: sql.ErrTxDone, wantErr: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			transaction := &fakeTransaction{commitErr: test.commitErr}
+			transaction := &fakeTransaction{commitErr: test.commitErr, rollbackErr: test.rollbackErr}
 			err := completeTransaction(transaction, func() error { return nil })
 			if (err != nil) != test.wantErr {
 				t.Fatalf("completeTransaction() error = %v, wantErr %t", err, test.wantErr)
 			}
-			if test.commitErr != nil && !errors.Is(err, wantCommitError) {
-				t.Fatalf("completeTransaction() error = %v, want wrapped commit cause", err)
+			if test.commitErr != nil {
+				if !errors.Is(err, wantCommitError) {
+					t.Fatalf("completeTransaction() error = %v, want wrapped commit cause", err)
+				}
+				if errors.Is(err, sql.ErrTxDone) {
+					t.Fatalf("completeTransaction() error = %v, rollback cause must not be joined", err)
+				}
 			}
-			if transaction.commits != 1 || transaction.rollbacks != 0 {
-				t.Fatalf("commits = %d, rollbacks = %d, want 1 and 0", transaction.commits, transaction.rollbacks)
+			rollbacks := 0
+			if test.commitErr != nil {
+				rollbacks = 1
+			}
+			if transaction.commits != 1 || transaction.rollbacks != rollbacks {
+				t.Fatalf("commits = %d, rollbacks = %d, want 1 and %d", transaction.commits, transaction.rollbacks, rollbacks)
 			}
 		})
 	}

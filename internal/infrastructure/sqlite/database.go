@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -20,6 +21,9 @@ import (
 const (
 	busyTimeoutMilliseconds = 5000
 	maxOpenConnections      = 4
+	// connMaxLifetime bounds how long a pooled connection may live so that any
+	// connection left in a poisoned state by a failed COMMIT self-heals.
+	connMaxLifetime = 30 * time.Minute
 )
 
 var (
@@ -47,7 +51,7 @@ func Open(ctx context.Context, path string) (*Database, error) {
 	}
 	db.SetMaxOpenConns(maxOpenConnections)
 	db.SetMaxIdleConns(maxOpenConnections)
-	db.SetConnMaxLifetime(0)
+	db.SetConnMaxLifetime(connMaxLifetime)
 	db.SetConnMaxIdleTime(0)
 
 	database := &Database{db: db, path: absolute}

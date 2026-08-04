@@ -48,6 +48,29 @@ func TestHardDeleteRemovesLineageContentAndLogicalDetail(t *testing.T) {
 	}
 }
 
+func TestHardDeleteCheckpointNormalPathCompletesWithoutFailingDelete(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	now := timestamp(time.Now())
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO users(id,email,password_hash,is_admin,created_at) VALUES ('cp-user','checkpoint@example.test','x',1,?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO projects(id,name,created_by,created_at) VALUES ('cp-project','checkpoint','cp-user',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO memories(id,project_id,type,content_json,content_hash,confidence,status,version,root_id,created_at,updated_at,created_by_type) VALUES ('cp-memory','cp-project','fact','{}',?,.5,'active',1,'cp-memory',?,?,'system')`, strings.Repeat("8", 64), now, now); err != nil {
+		t.Fatal(err)
+	}
+	event := domain.AuditEvent{ProjectID: "cp-project", ActorType: "user", ActorID: "cp-user", Action: "memory.hard_delete", TargetType: "memory", TargetID: "cp-memory", OccurredAt: parseTime(now)}
+	if err := database.HardDeleteMemory(ctx, "cp-project", "cp-memory", event); err != nil {
+		t.Fatalf("HardDeleteMemory() error = %v", err)
+	}
+	var count int
+	if err := database.db.QueryRowContext(ctx, `SELECT count(*) FROM memories WHERE project_id='cp-project'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("memories remaining=%d error=%v", count, err)
+	}
+}
+
 func TestHardDeleteRemovesLineageGraphEvidenceWithoutOrphans(t *testing.T) {
 	database := initializedTestDatabase(t)
 	ctx := context.Background()

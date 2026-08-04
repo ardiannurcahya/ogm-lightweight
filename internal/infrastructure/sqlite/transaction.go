@@ -47,9 +47,9 @@ func (d *Database) withinImmediate(ctx context.Context, fn func(*sql.Conn) error
 	if _, err := connection.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("begin immediate SQLite transaction: %w", err)
 	}
-	committed := false
+	settled := false
 	defer func() {
-		if !committed {
+		if !settled {
 			_, _ = connection.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
@@ -57,9 +57,15 @@ func (d *Database) withinImmediate(ctx context.Context, fn func(*sql.Conn) error
 		return fmt.Errorf("SQLite immediate transaction operation: %w", err)
 	}
 	if _, err := connection.ExecContext(ctx, "COMMIT"); err != nil {
+		// A failed COMMIT can leave the transaction open server-side; clear
+		// it with a best-effort ROLLBACK before the connection returns to the
+		// pool. If the COMMIT actually took effect the rollback is a no-op and
+		// its error is intentionally ignored.
+		_, _ = connection.ExecContext(context.Background(), "ROLLBACK")
+		settled = true
 		return fmt.Errorf("commit immediate SQLite transaction: %w", err)
 	}
-	committed = true
+	settled = true
 	return nil
 }
 
@@ -85,6 +91,12 @@ func completeTransaction(transaction transactionCompleter, operation func() erro
 		return fmt.Errorf("SQLite transaction operation: %w", err)
 	}
 	if err := transaction.Commit(); err != nil {
+		// Commit-uncertainty contract: the COMMIT outcome is unknown, so the
+		// original commit error is the reported cause. Still attempt a
+		// best-effort rollback to release a server-side transaction a failed
+		// COMMIT may have left open; ErrTxDone (transaction already ended)
+		// means the rollback is a no-op and is safe to ignore.
+		_ = transaction.Rollback()
 		return fmt.Errorf("commit SQLite transaction: %w", err)
 	}
 	return nil

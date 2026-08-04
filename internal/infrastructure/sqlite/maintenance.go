@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -435,16 +436,17 @@ func (d *Database) RebuildAllSearch(ctx context.Context) error {
 	})
 }
 
-// ApplyRetention only purges content already placed in a terminal state. Audit
-// rows are deliberately retained as the policy and legal record.
+// ApplyRetention only purges content already placed in a terminal state,
+// including memories marked stale. Audit rows are deliberately retained as the
+// policy and legal record.
 func (d *Database) ApplyRetention(ctx context.Context, cutoff time.Time, dryRun bool) (RetentionResult, error) {
 	result := RetentionResult{Cutoff: cutoff.UTC(), DryRun: dryRun, Eligible: map[string]int{}}
 	err := d.WithinTx(ctx, func(tx *sql.Tx) error {
 		queries := []struct{ name, count, remove string }{
-			{"memories", `SELECT count(*) FROM memories m WHERE status IN ('archived','invalidated','superseded') AND updated_at < ?
+			{"memories", `SELECT count(*) FROM memories m WHERE status IN ('archived','invalidated','superseded','stale') AND updated_at < ?
 AND NOT EXISTS (SELECT 1 FROM legal_holds h WHERE h.project_id=m.project_id AND h.released_at IS NULL AND (h.resource_type='project' OR h.resource_type='memory' AND h.resource_id=m.id))
 AND NOT EXISTS (SELECT 1 FROM legal_holds h JOIN memory_entity_links l ON l.project_id=h.project_id AND l.entity_id=h.resource_id WHERE h.project_id=m.project_id AND h.released_at IS NULL AND h.resource_type='entity' AND l.memory_id=m.id)
-AND NOT EXISTS (SELECT 1 FROM memories child WHERE child.project_id=m.project_id AND child.supersedes_id=m.id AND NOT (child.status IN ('archived','invalidated','superseded') AND child.updated_at < ?))`, ""},
+AND NOT EXISTS (SELECT 1 FROM memories child WHERE child.project_id=m.project_id AND child.supersedes_id=m.id AND NOT (child.status IN ('archived','invalidated','superseded','stale') AND child.updated_at < ?))`, ""},
 			{"entities", `SELECT count(*) FROM entities e WHERE status IN ('stale','invalidated') AND COALESCE(valid_until,created_at) < ?
 			AND NOT EXISTS (SELECT 1 FROM memory_entity_links l JOIN memories m ON m.project_id=l.project_id AND m.id=l.memory_id WHERE l.project_id=e.project_id AND l.entity_id=e.id AND m.status='active')
 			AND NOT EXISTS (SELECT 1 FROM legal_holds h WHERE h.project_id=e.project_id AND h.released_at IS NULL AND (h.resource_type='project' OR h.resource_type='entity' AND (h.resource_id=e.id OR h.resource_id IN (SELECT CASE WHEN source_entity_id=e.id THEN target_entity_id ELSE source_entity_id END FROM graph_relations WHERE project_id=e.project_id AND (source_entity_id=e.id OR target_entity_id=e.id))) OR h.resource_type='memory' AND h.resource_id IN (SELECT memory_id FROM memory_entity_links WHERE project_id=e.project_id AND entity_id=e.id)))`, ""},
@@ -485,10 +487,10 @@ AND NOT EXISTS (SELECT 1 FROM memories child WHERE child.project_id=m.project_id
 
 func purgeMemories(ctx context.Context, tx *sql.Tx, cutoff time.Time) error {
 	cut := timestamp(cutoff)
-	selection := `SELECT m.project_id,m.id FROM memories m WHERE m.status IN ('archived','invalidated','superseded') AND m.updated_at < ?
+	selection := `SELECT m.project_id,m.id FROM memories m WHERE m.status IN ('archived','invalidated','superseded','stale') AND m.updated_at < ?
 AND NOT EXISTS (SELECT 1 FROM legal_holds h WHERE h.project_id=m.project_id AND h.released_at IS NULL AND (h.resource_type='project' OR h.resource_type='memory' AND h.resource_id=m.id))
 AND NOT EXISTS (SELECT 1 FROM legal_holds h JOIN memory_entity_links l ON l.project_id=h.project_id AND l.entity_id=h.resource_id WHERE h.project_id=m.project_id AND h.released_at IS NULL AND h.resource_type='entity' AND l.memory_id=m.id)
-AND NOT EXISTS (SELECT 1 FROM memories child WHERE child.project_id=m.project_id AND child.supersedes_id=m.id AND NOT (child.status IN ('archived','invalidated','superseded') AND child.updated_at < ?))`
+AND NOT EXISTS (SELECT 1 FROM memories child WHERE child.project_id=m.project_id AND child.supersedes_id=m.id AND NOT (child.status IN ('archived','invalidated','superseded','stale') AND child.updated_at < ?))`
 	for _, statement := range []string{
 		`DELETE FROM entity_resolution_rewrites WHERE (project_id,event_id) IN (SELECT project_id,id FROM entity_resolution_events WHERE provenance_type='memory' AND (project_id,provenance_id) IN (` + selection + `))`,
 		`DELETE FROM entity_resolution_events WHERE provenance_type='memory' AND (project_id,provenance_id) IN (` + selection + `)`,
@@ -726,7 +728,7 @@ func (d *Database) ExportProject(ctx context.Context, projectID string) (Project
 			out.Tables = append(out.Tables, exported)
 		}
 	}
-	if err := validateArchive(out); err != nil {
+	if err := validateArchiveLenient(out); err != nil {
 		return out, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -831,6 +833,9 @@ func DecodeProjectExport(data []byte) (ProjectExport, error) {
 // for matching local users; API key metadata remains informational because no
 // secret or hash is exported.
 func (d *Database) ImportProject(ctx context.Context, value ProjectExport, projectID, ownerEmail string, dryRun bool) error {
+	if err := validateArchive(value); err != nil {
+		return err
+	}
 	encoded, err := EncodeProjectExport(value)
 	if err != nil {
 		return errors.New("encode import checksum")
@@ -1073,7 +1078,22 @@ func isIntegerIdentity(table, column string) bool {
 	return column == "id" && (table == "audit_events" || table == "ontology_audit" || table == "memory_history")
 }
 
+// validateArchive enforces the strict archive rules of the import path
+// (DecodeProjectExport and ImportProject): every JSON payload column must be
+// well formed and match its required shape.
 func validateArchive(value ProjectExport) error {
+	return validateArchiveMode(value, false)
+}
+
+// validateArchiveLenient is the export-path variant. Structural rules are
+// identical, but a legacy row whose JSON payload column is corrupt is logged
+// as a warning (identity only, never content) and exported as-is, so one bad
+// row cannot block backing up an otherwise healthy project.
+func validateArchiveLenient(value ProjectExport) error {
+	return validateArchiveMode(value, true)
+}
+
+func validateArchiveMode(value ProjectExport, lenient bool) error {
 	seen := map[string]bool{}
 	allowed := make(map[string]bool, len(projectExportTables))
 	for _, table := range projectExportTables {
@@ -1116,6 +1136,12 @@ func validateArchive(value ProjectExport) error {
 				if strings.HasSuffix(column, "_json") && containsSecretJSON(row[i]) {
 					return errors.New("export contains unsanitized secret")
 				}
+				if err := validateArchiveJSONColumn(table.Name, column, row[i]); err != nil {
+					if !lenient {
+						return err
+					}
+					slog.Default().Warn("project export contains legacy corrupt json column", "table", table.Name, "column", column, "row_id", archiveRowID(table, row))
+				}
 			}
 		}
 	}
@@ -1125,6 +1151,42 @@ func validateArchive(value ProjectExport) error {
 		}
 	}
 	return validateArchiveReferences(value)
+}
+
+// validateArchiveJSONColumn rejects corrupt JSON payloads that import would
+// otherwise store silently. Memories and episodes require top-level objects so
+// recall summaries and exact-search extraction can read them; trait payload
+// columns must match the schema CHECK that requires JSON arrays.
+func validateArchiveJSONColumn(table, column string, value any) error {
+	switch {
+	case table == "memories" && column == "content_json",
+		table == "episodes" && column == "observation_json":
+		return requireArchiveJSON(table, column, value, "object")
+	case table == "scoped_memory_traits" && (column == "steps_json" || column == "prerequisites_json" || column == "evidence_json"):
+		return requireArchiveJSON(table, column, value, "array")
+	}
+	return nil
+}
+
+func requireArchiveJSON(table, column string, value any, kind string) error {
+	text, ok := value.(string)
+	if !ok {
+		return nil
+	}
+	var decoded any
+	if json.Unmarshal([]byte(text), &decoded) != nil {
+		return fmt.Errorf("archive %s.%s contains invalid JSON", table, column)
+	}
+	if kind == "object" {
+		if _, ok := decoded.(map[string]any); !ok {
+			return fmt.Errorf("archive %s.%s must be a JSON object", table, column)
+		}
+		return nil
+	}
+	if _, ok := decoded.([]any); !ok {
+		return fmt.Errorf("archive %s.%s must be a JSON array", table, column)
+	}
+	return nil
 }
 
 func validateArchiveReferences(value ProjectExport) error {
@@ -1178,6 +1240,17 @@ func columnIndex(columns []string, name string) int {
 		}
 	}
 	return -1
+}
+
+// archiveRowID returns the identity of a row for diagnostics without exposing
+// its content. Rows without an id column yield an empty identity.
+func archiveRowID(table ExportTable, row []any) string {
+	if index := columnIndex(table.Columns, "id"); index >= 0 {
+		if text, ok := row[index].(string); ok {
+			return text
+		}
+	}
+	return ""
 }
 
 func validatePolymorphicArchiveRow(table ExportTable, row []any, ids map[string]map[string]bool, projectID string) error {

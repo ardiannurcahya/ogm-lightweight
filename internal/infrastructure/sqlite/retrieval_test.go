@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,49 @@ func TestExactRecallNormalizesWhitespaceAndExcludesInactiveBeforeCapAndRebuild(t
 		t.Fatal(err)
 	}
 	assertExact("rebuild")
+}
+
+func TestCapsuleToleratesCorruptMemoryContentWarnsAndContinues(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	now := timestamp(time.Now())
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO users(id,email,password_hash,is_admin,created_at) VALUES ('cap-user','cap@example.test','x',1,?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO projects(id,name,created_by,created_at) VALUES ('cap-project','cap','cap-user',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	// Array content is legal per the schema CHECK (json_valid) but is not an
+	// object, so decoding into the summary map fails and must degrade to the
+	// current nil-safe empty values instead of failing the recall list.
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO memories(id,project_id,type,content_json,content_hash,confidence,status,version,root_id,created_at,updated_at,created_by_type) VALUES ('cap-memory','cap-project','custom','[1,2]',?,.5,'active',1,'cap-memory',?,?,'system')`, strings.Repeat("7", 64), now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var captures []string
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&slogSink{add: func(text string) { captures = append(captures, text) }}, nil)))
+	t.Cleanup(func() { slog.SetDefault(original) })
+
+	capsule, err := database.capsule(ctx, "cap-project", "cap-memory", time.Now().UTC(), 4, 0, 0)
+	if err != nil {
+		t.Fatalf("capsule() error = %v", err)
+	}
+	if capsule.MemoryID != "cap-memory" || capsule.Summary != "" || capsule.RootCause != "" {
+		t.Fatalf("capsule = %+v, want empty summary values on corrupt content", capsule)
+	}
+	if len(captures) != 1 || !strings.Contains(captures[0], "not a JSON object") {
+		t.Fatalf("captured warnings = %v, want memory content warn", captures)
+	}
+}
+
+type slogSink struct {
+	add func(string)
+}
+
+func (s *slogSink) Write(data []byte) (int, error) {
+	s.add(string(data))
+	return len(data), nil
 }
 
 func TestRepositoryBoundsQueriesFromNonApplicationCallers(t *testing.T) {

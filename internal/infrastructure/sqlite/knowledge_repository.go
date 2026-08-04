@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
@@ -587,9 +588,17 @@ func (d *Database) ListTraits(ctx context.Context, projectID, memoryID string) (
 		if err := rows.Scan(&item.ID, &item.ProjectID, &item.MemoryID, &item.Kind, &item.Statement, &item.State, &item.ScopeType, &item.ScopeKey, &item.Trigger, &steps, &prerequisites, &evidence, &item.Penalty, &item.Warning, &item.SupersededByID, &created, &updated); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(steps), &item.Steps)
-		_ = json.Unmarshal([]byte(prerequisites), &item.Prerequisites)
-		_ = json.Unmarshal([]byte(evidence), &item.Evidence)
+		// A corrupt trait payload must not fail the whole list; report and
+		// continue with the current nil-empty values.
+		if err := json.Unmarshal([]byte(steps), &item.Steps); err != nil {
+			slog.Default().Warn("trait steps are not valid JSON; skipped", "project_id", projectID, "memory_id", item.MemoryID, "trait_id", item.ID)
+		}
+		if err := json.Unmarshal([]byte(prerequisites), &item.Prerequisites); err != nil {
+			slog.Default().Warn("trait prerequisites are not valid JSON; skipped", "project_id", projectID, "memory_id", item.MemoryID, "trait_id", item.ID)
+		}
+		if err := json.Unmarshal([]byte(evidence), &item.Evidence); err != nil {
+			slog.Default().Warn("trait evidence is not valid JSON; skipped", "project_id", projectID, "memory_id", item.MemoryID, "trait_id", item.ID)
+		}
 		item.CreatedAt, item.UpdatedAt = parseTime(created), parseTime(updated)
 		result = append(result, item)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	modernsqlite "modernc.org/sqlite"
@@ -448,7 +449,12 @@ func (d *Database) HardDeleteMemory(ctx context.Context, authorizedProjectID, me
 	if err != nil {
 		return err
 	}
-	_, _ = d.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	var busy, logPages, checkpointed int
+	if err := d.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logPages, &checkpointed); err != nil || busy != 0 {
+		// The delete is already durable; a busy or failing checkpoint only
+		// means physical erasure of the WAL may be incomplete.
+		slog.Default().Warn("memory hard delete checkpoint is incomplete; physical erasure may be delayed", "memory_id", memoryID, "busy", busy)
+	}
 	return nil
 }
 
@@ -508,7 +514,7 @@ func notFound(err error, name string) error {
 	}
 	return err
 }
-func mustJSON(value any) string   { encoded, _ := json.Marshal(value); return string(encoded) }
+func mustJSON(value any) string { encoded, _ := json.Marshal(value); return string(encoded) }
 func isConstraint(err error) bool {
 	var sqliteErr *modernsqlite.Error
 	if errors.As(err, &sqliteErr) {

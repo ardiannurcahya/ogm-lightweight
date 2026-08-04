@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -376,7 +377,11 @@ func (d *Database) capsule(ctx context.Context, projectID, id string, asOf time.
 	}
 	capsule.Content, capsule.CreatedAt = json.RawMessage(content), parseTime(created)
 	var object map[string]any
-	_ = json.Unmarshal(capsule.Content, &object)
+	if err := json.Unmarshal(capsule.Content, &object); err != nil {
+		// One corrupt row must not 500 a whole recall list: report and
+		// continue with the current nil-map empty values.
+		slog.Default().Warn("memory content is not a JSON object; recall summary unavailable", "project_id", projectID, "memory_id", id)
+	}
 	capsule.Summary = firstString(object, "summary", "decision", "finding", "name", "subject")
 	capsule.RootCause = firstString(object, "root_cause")
 	capsule.Solution = firstString(object, "solution", "fix")
@@ -449,9 +454,16 @@ func (d *Database) capsule(ctx context.Context, projectID, id string, asOf time.
 		}
 		item.ProjectID, item.MemoryID = projectID, id
 		item.CreatedAt, item.UpdatedAt = parseTime(createdAt), parseTime(updatedAt)
-		_ = json.Unmarshal([]byte(steps), &item.Steps)
-		_ = json.Unmarshal([]byte(prerequisites), &item.Prerequisites)
-		_ = json.Unmarshal([]byte(evidence), &item.Evidence)
+		if err := json.Unmarshal([]byte(steps), &item.Steps); err != nil {
+			// Keep reads safe: one corrupt trait row must not fail the whole capsule.
+			slog.Default().Warn("trait steps are not valid JSON; skipped", "project_id", projectID, "memory_id", id, "trait_id", item.ID)
+		}
+		if err := json.Unmarshal([]byte(prerequisites), &item.Prerequisites); err != nil {
+			slog.Default().Warn("trait prerequisites are not valid JSON; skipped", "project_id", projectID, "memory_id", id, "trait_id", item.ID)
+		}
+		if err := json.Unmarshal([]byte(evidence), &item.Evidence); err != nil {
+			slog.Default().Warn("trait evidence is not valid JSON; skipped", "project_id", projectID, "memory_id", id, "trait_id", item.ID)
+		}
 		if item.Kind == "negative" {
 			capsule.Warnings = append(capsule.Warnings, item.Warning)
 			negativePenalty += item.Penalty

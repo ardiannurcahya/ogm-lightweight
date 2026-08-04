@@ -1,9 +1,11 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,6 +234,45 @@ func TestAppliedRetentionPurgesMemoryAndDependencies(t *testing.T) {
 	}
 }
 
+func TestRetentionPurgesAgedStaleMemoryKeepsFreshAndHeld(t *testing.T) {
+	database := initializedTestDatabase(t)
+	ctx := context.Background()
+	seedMaintenanceProject(t, database)
+	old, fresh := timestamp(time.Now().Add(-48*time.Hour)), timestamp(time.Now())
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO memories(id,project_id,type,content_json,content_hash,confidence,status,version,root_id,created_at,updated_at,created_by_type) VALUES ('aged-stale','p','fact','{}',?,1,'stale',1,'aged-stale',?,?,'system')`, []any{strings.Repeat("1", 64), old, old}},
+		{`INSERT INTO memories(id,project_id,type,content_json,content_hash,confidence,status,version,root_id,created_at,updated_at,created_by_type) VALUES ('fresh-stale','p','fact','{}',?,1,'stale',1,'fresh-stale',?,?,'system')`, []any{strings.Repeat("2", 64), fresh, fresh}},
+		{`INSERT INTO memories(id,project_id,type,content_json,content_hash,confidence,status,version,root_id,created_at,updated_at,created_by_type) VALUES ('held-stale','p','fact','{}',?,1,'stale',1,'held-stale',?,?,'system')`, []any{strings.Repeat("3", 64), old, old}},
+	} {
+		if _, err := database.db.ExecContext(ctx, statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.CreateLegalHold(ctx, "p", "memory", "held-stale", "litigation", "u"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := database.ApplyRetention(ctx, time.Now().Add(-24*time.Hour), false)
+	if err != nil || result.Eligible["memories"] != 1 {
+		t.Fatalf("ApplyRetention() result=%+v error=%v", result, err)
+	}
+	for _, id := range []string{"aged-stale", "fresh-stale", "held-stale"} {
+		var count int
+		if err := database.db.QueryRowContext(ctx, `SELECT count(*) FROM memories WHERE project_id='p' AND id=?`, id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if id == "aged-stale" {
+			want = 0
+		}
+		if count != want {
+			t.Fatalf("memory %s count=%d, want %d", id, count, want)
+		}
+	}
+}
+
 func TestRetentionExcludesEntityLinkedToActiveMemory(t *testing.T) {
 	database := initializedTestDatabase(t)
 	ctx := context.Background()
@@ -343,6 +384,70 @@ func TestArchiveV1RequiresExactKnownTables(t *testing.T) {
 	}
 }
 
+func TestArchiveValidationRejectsNonObjectMemoryAndEpisodePayloads(t *testing.T) {
+	ctx := context.Background()
+	database := initializedTestDatabase(t)
+	seedExportProject(t, database)
+	now := timestamp(time.Now())
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO episodes(id,project_id,kind,observation_json,metadata_json,content_hash,observed_at,created_at,created_by_type) VALUES ('ev','p','observation','{"result":"ok"}','{}',?,?,?,'system')`, strings.Repeat("9", 64), now, now); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := database.ExportProject(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateArchive(exported); err != nil {
+		t.Fatalf("pristine archive rejected: %v", err)
+	}
+	tests := []struct {
+		name       string
+		table      string
+		column     string
+		value      string
+		wantSubstr string
+	}{
+		{name: "memory array content", table: "memories", column: "content_json", value: `[]`, wantSubstr: "content_json must be a JSON object"},
+		{name: "memory scalar content", table: "memories", column: "content_json", value: `"scalar"`, wantSubstr: "content_json must be a JSON object"},
+		{name: "memory corrupt content", table: "memories", column: "content_json", value: `not-json`, wantSubstr: "content_json contains invalid JSON"},
+		{name: "episode array observation", table: "episodes", column: "observation_json", value: `[1]`, wantSubstr: "observation_json must be a JSON object"},
+		{name: "trait object steps", table: "scoped_memory_traits", column: "steps_json", value: `{}`, wantSubstr: "steps_json must be a JSON array"},
+		{name: "trait corrupt evidence", table: "scoped_memory_traits", column: "evidence_json", value: `not-json`, wantSubstr: "evidence_json contains invalid JSON"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			corrupted := corruptArchiveCell(exported, test.table, test.column, test.value)
+			if err := validateArchive(corrupted); err == nil || !strings.Contains(err.Error(), test.wantSubstr) {
+				t.Fatalf("validateArchive() error = %v, want substring %q", err, test.wantSubstr)
+			}
+		})
+	}
+}
+
+func corruptArchiveCell(archive ProjectExport, tableName, column, value string) ProjectExport {
+	clone := archive
+	clone.Tables = make([]ExportTable, len(archive.Tables))
+	copy(clone.Tables, archive.Tables)
+	for i, table := range clone.Tables {
+		if table.Name != tableName {
+			continue
+		}
+		index := columnIndex(table.Columns, column)
+		rows := make([]json.RawMessage, len(table.Rows))
+		for rowIndex, raw := range table.Rows {
+			var row []any
+			if json.Unmarshal(raw, &row) != nil {
+				continue
+			}
+			copied := append([]any(nil), row...)
+			copied[index] = value
+			encoded, _ := json.Marshal(copied)
+			rows[rowIndex] = encoded
+		}
+		clone.Tables[i] = ExportTable{Name: table.Name, Columns: table.Columns, Rows: rows}
+	}
+	return clone
+}
+
 func TestSeededProjectExportImportRoundTripDryRunReplayAndIntegrity(t *testing.T) {
 	database := initializedTestDatabase(t)
 	ctx := context.Background()
@@ -417,6 +522,68 @@ func TestConcurrentExportUsesConsistentSnapshots(t *testing.T) {
 	close(errorsFound)
 	for err := range errorsFound {
 		t.Fatal(err)
+	}
+}
+
+// TestExportToleratesLegacyCorruptMemoryRowButImportRejectsIt proves the
+// export path survives one legacy row whose JSON payload is valid JSON but not
+// the required shape (e.g. memories.content_json as an array). The row is
+// still exported and a warning naming only the row identity is logged, while
+// the import path keeps rejecting such archives.
+func TestExportToleratesLegacyCorruptMemoryRowButImportRejectsIt(t *testing.T) {
+	ctx := context.Background()
+	database := initializedTestDatabase(t)
+	seedExportProject(t, database)
+	now := timestamp(time.Now())
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO memories(id,project_id,type,content_json,content_hash,confidence,status,version,root_id,created_at,updated_at,created_by_type) VALUES ('legacy','p','fact','[1]',?,1,'active',1,'legacy',?,?,'system')`, strings.Repeat("5", 64), now, now); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	exported, err := database.ExportProject(ctx, "p")
+	if err != nil {
+		t.Fatalf("ExportProject() with corrupt row error = %v", err)
+	}
+	index := -1
+	var rows []json.RawMessage
+	for _, table := range exported.Tables {
+		if table.Name == "memories" {
+			index = columnIndex(table.Columns, "id")
+			rows = table.Rows
+		}
+	}
+	found := false
+	for _, raw := range rows {
+		var row []any
+		if json.Unmarshal(raw, &row) != nil {
+			continue
+		}
+		if row[index] == "legacy" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("corrupt row missing from export output")
+	}
+	output := logs.String()
+	if !strings.Contains(output, "legacy corrupt json column") || !strings.Contains(output, "row_id=legacy") {
+		t.Fatalf("export warn log missing corruption context: %s", output)
+	}
+	if strings.Contains(output, "[1]") {
+		t.Fatal("export warn log leaked the corrupt row content")
+	}
+	encoded, err := EncodeProjectExport(exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeProjectExport(encoded); err == nil {
+		t.Fatal("DecodeProjectExport accepted a corrupt archive")
+	}
+	if err := database.ImportProject(ctx, exported, "target-project-id-0002", "maintenance@example.test", true); err == nil {
+		t.Fatal("ImportProject accepted a corrupt archive")
 	}
 }
 
