@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -280,10 +282,28 @@ func TestSessionCapacityTTLBindingDuplicatesAndClose(t *testing.T) {
 
 	state.markInitialized()
 	first := server.handle(context.Background(), state, actor, rpcRequest(7, "ping", `{}`))
-	duplicate := server.handle(context.Background(), state, actor, rpcRequest(7, "ping", `{}`))
-	if first.Error != nil || duplicate.Error == nil || duplicate.Error.Code != -32600 {
-		t.Fatalf("duplicate responses = %+v %+v", first, duplicate)
+	if first.Error != nil {
+		t.Fatalf("first response = %+v", first)
 	}
+	// A completed request releases its ID, so a later reuse in the session is
+	// accepted (JSON-RPC 2.0 requires uniqueness only per outstanding request).
+	reused := server.handle(context.Background(), state, actor, rpcRequest(7, "ping", `{}`))
+	if reused.Error != nil {
+		t.Fatalf("reused request id response = %+v", reused)
+	}
+
+	// An ID that is still outstanding (in flight) is rejected as a duplicate.
+	if !state.reserve("outstanding-1") {
+		t.Fatal("first reservation was rejected")
+	}
+	if state.reserve("outstanding-1") {
+		t.Fatal("outstanding duplicate request id was accepted")
+	}
+	state.remove("outstanding-1")
+	if !state.reserve("outstanding-1") {
+		t.Fatal("released request id was rejected on reuse")
+	}
+	state.remove("outstanding-1")
 
 	now = now.Add(2 * time.Minute)
 	if server.loadSession(id, actor, fixture.projectID) != nil || !state.isClosed() {
@@ -294,6 +314,71 @@ func TestSessionCapacityTTLBindingDuplicatesAndClose(t *testing.T) {
 	server.Close()
 	if server.sessionCount() != 0 || !state.isClosed() {
 		t.Fatal("Close did not remove and cancel sessions")
+	}
+}
+
+func TestConcurrentReserveSameOutstandingIDIsExclusive(t *testing.T) {
+	state := newSession("project", application.Principal{}, time.Time{})
+	const workers = 16
+	start := make(chan struct{})
+	release := make(chan struct{})
+	var attempted sync.WaitGroup
+	var wg sync.WaitGroup
+	var wins atomic.Int32
+	for w := 0; w < workers; w++ {
+		attempted.Add(1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ok := state.reserve("contended")
+			if ok {
+				wins.Add(1)
+			}
+			attempted.Done()
+			if ok {
+				<-release
+				state.remove("contended")
+			}
+		}()
+	}
+	close(start)
+	attempted.Wait()
+	// Every worker has attempted and no one has released yet; exactly one
+	// concurrent holder must own the outstanding ID.
+	if wins.Load() != 1 {
+		t.Fatalf("concurrent holders of one outstanding id = %d, want 1", wins.Load())
+	}
+	close(release)
+	wg.Wait()
+	// Once released, the ID is reusable by a later request.
+	if !state.reserve("contended") {
+		t.Fatal("released contended id was not reusable")
+	}
+	state.remove("contended")
+}
+
+// TestActivateAfterCloseCancelsCallerContext covers the race where reserve()
+// runs before close() snapshots the active map, so close() skips the
+// not-yet-activated ID and its context would never be cancelled. activate()
+// must cancel the caller's context itself in that case.
+func TestActivateAfterCloseCancelsCallerContext(t *testing.T) {
+	state := newSession("project", application.Principal{}, time.Time{})
+	if !state.reserve("late") {
+		t.Fatal("first reservation was rejected")
+	}
+	cancelled := false
+	ctx, cancel := context.WithCancel(context.Background())
+	state.close()
+	state.activate("late", func() { cancelled = true; cancel() })
+	defer cancel()
+	if !cancelled {
+		t.Fatal("activate after close did not invoke the cancel function")
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("caller context was not cancelled after activate")
 	}
 }
 
