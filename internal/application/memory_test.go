@@ -110,7 +110,7 @@ func TestMemoryInvalidTransitionsAndOwnerHardDelete(t *testing.T) {
 	if err := security.SetMembership(ctx, owner, first.ID, admin.ID, "editor"); err != nil {
 		t.Fatal(err)
 	}
-	tokens, _ := security.Login(ctx, admin.Email, "editor password is secure")
+	tokens, _ := security.Login(ctx, admin.Email, "editor password is secure", "127.0.0.1")
 	editor, _ := security.AuthenticateAccess(ctx, tokens.AccessToken)
 	if err := service.HardDelete(ctx, editor, first.ID, memory.ID); errorCode(err) != domain.ErrorPermissionDenied {
 		t.Fatalf("editor hard delete error = %v", err)
@@ -262,7 +262,7 @@ func newMemoryTestServices(t *testing.T) (*Security, *Memory, Principal, domain.
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, _ := security.Login(ctx, user.Email, "owner password is sufficiently secure")
+	login, _ := security.Login(ctx, user.Email, "owner password is sufficiently secure", "127.0.0.1")
 	owner, _ := security.AuthenticateAccess(ctx, login.AccessToken)
 	first, _ := security.CreateProject(ctx, owner, "first")
 	second, _ := security.CreateProject(ctx, owner, "second")

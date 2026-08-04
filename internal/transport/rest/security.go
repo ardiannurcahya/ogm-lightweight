@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -90,7 +92,7 @@ func (h *SecurityHandler) login(w http.ResponseWriter, r *http.Request) {
 	if !httpruntime.DecodeJSON(w, r, &input) {
 		return
 	}
-	tokens, err := h.service.Login(r.Context(), input.Email, input.Password)
+	tokens, err := h.service.Login(r.Context(), input.Email, input.Password, clientIP(r))
 	if err != nil {
 		httpError(w, r, err)
 		return
@@ -271,12 +273,52 @@ func principal(ctx context.Context) application.Principal {
 	return actor
 }
 
+// clientIP returns the remote peer host for login rate limiting. Only the
+// direct connection address is used; untrusted forwarding headers are ignored.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 func httpError(w http.ResponseWriter, r *http.Request, err error) {
 	httpruntime.WriteDomainError(w, r, err)
 }
 
+// errorEnvelope mirrors the public error shape used by
+// httpruntime.WriteDomainError, so the safe 500 fallback below is identical
+// to responses produced by the regular REST error helpers.
+type errorEnvelope struct {
+	Error errorBody `json:"error"`
+}
+
+type errorBody struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, errorEnvelope{Error: errorBody{Code: code, Message: message, RequestID: w.Header().Get(httpruntime.RequestIDHeader)}})
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		// The value cannot be encoded: fail with a safe generic 500 before any
+		// success header is committed instead of shipping a truncated 200 body.
+		writeJSONError(w, http.StatusInternalServerError, string(domain.ErrorInternal), "internal server error")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	if _, err := w.Write(append(encoded, '\n')); err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		slog.Warn("write JSON response failed",
+			"request_id", w.Header().Get(httpruntime.RequestIDHeader),
+			"status", status,
+			"error", err,
+		)
+	}
 }

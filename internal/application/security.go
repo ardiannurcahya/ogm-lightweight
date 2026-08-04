@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/mail"
 	"strings"
 	"sync"
@@ -34,13 +35,17 @@ type Tokens struct {
 }
 
 type Security struct {
-	repository repository.Security
-	tokens     *auth.TokenManager
-	refreshTTL time.Duration
-	now        func() time.Time
-	limiter    *keyLimiter
-	refreshMu  sync.Mutex
-	refreshes  map[string]*refreshFlight
+	repository        repository.Security
+	tokens            *auth.TokenManager
+	refreshTTL        time.Duration
+	now               func() time.Time
+	verifyPassword    func(encoded, password string) bool
+	logger            *slog.Logger
+	limiter           *keyLimiter
+	loginIPLimiter    *keyLimiter
+	loginEmailLimiter *keyLimiter
+	refreshMu         sync.Mutex
+	refreshes         map[string]*refreshFlight
 }
 
 type refreshFlight struct {
@@ -51,7 +56,7 @@ type refreshFlight struct {
 }
 
 func NewSecurity(repository repository.Security, tokens *auth.TokenManager, refreshTTL time.Duration, requestsPerMinute, burst int) *Security {
-	return &Security{repository: repository, tokens: tokens, refreshTTL: refreshTTL, now: time.Now, limiter: newKeyLimiter(requestsPerMinute, burst), refreshes: make(map[string]*refreshFlight)}
+	return &Security{repository: repository, tokens: tokens, refreshTTL: refreshTTL, now: time.Now, verifyPassword: auth.VerifyPassword, logger: slog.Default(), limiter: newKeyLimiter(requestsPerMinute, burst), loginIPLimiter: newKeyLimiter(requestsPerMinute, burst), loginEmailLimiter: newKeyLimiter(loginEmailPerMinute, loginEmailBurst), refreshes: make(map[string]*refreshFlight)}
 }
 
 func (s *Security) BootstrapAdmin(ctx context.Context, email, password string) (domain.User, error) {
@@ -94,14 +99,53 @@ func (s *Security) createUser(ctx context.Context, email, password string, admin
 	return user, nil
 }
 
-func (s *Security) Login(ctx context.Context, email, password string) (Tokens, error) {
-	user, err := s.repository.UserByEmail(ctx, strings.TrimSpace(email))
-	if err != nil || user.Disabled() || !auth.VerifyPassword(user.PasswordHash, password) {
+func (s *Security) Login(ctx context.Context, email, password, remoteIP string) (Tokens, error) {
+	email = strings.TrimSpace(email)
+	now := s.now().UTC()
+	// Rate limiting is applied before the account lookup so the error is
+	// identical for known and unknown emails (no account existence oracle).
+	// The IP bucket (general tier) is evaluated first: a spraying client
+	// exhausts its own bucket before unique email buckets are inserted,
+	// keeping the limiters bounded by client addresses rather than by
+	// attacker-chosen emails. The email bucket (dedicated stricter tier)
+	// bounds per-account guesses regardless of address rotation.
+	if !s.loginIPLimiter.allow(loginIPKey(remoteIP), now) || !s.loginEmailLimiter.allow(loginEmailKey(email), now) {
+		return Tokens{}, domain.NewError(domain.ErrorRateLimited, errors.New("too many login attempts"))
+	}
+	user, err := s.repository.UserByEmail(ctx, email)
+	if err != nil {
+		// Unknown account: verify against a fixed dummy hash anyway so the
+		// response is as expensive as a wrong password against a real account.
+		// Without this an unthrottled client could enumerate registered emails
+		// by timing (Argon2id ~200-500ms vs an immediate lookup miss).
+		// ANY error here, including transient internal failures, is
+		// intentionally masked as invalid credentials with a dummy-hash burn
+		// so the response error and timing stay uniform.
+		s.verifyPassword(dummyPasswordHash, password)
+		s.recordFailure(ctx, "authentication.login_failure", "user", "")
+		return Tokens{}, domain.NewError(domain.ErrorUnauthenticated, errors.New("invalid credentials"))
+	}
+	if user.Disabled() {
+		// Disabled account: same dummy verification so disabled vs
+		// wrong-password outcomes are timing-indistinguishable as well.
+		s.verifyPassword(dummyPasswordHash, password)
+		s.recordFailure(ctx, "authentication.login_failure", "user", "")
+		return Tokens{}, domain.NewError(domain.ErrorUnauthenticated, errors.New("invalid credentials"))
+	}
+	if !s.verifyPassword(user.PasswordHash, password) {
 		s.recordFailure(ctx, "authentication.login_failure", "user", "")
 		return Tokens{}, domain.NewError(domain.ErrorUnauthenticated, errors.New("invalid credentials"))
 	}
 	return s.newSession(ctx, user)
 }
+
+// dummyPasswordHash is a fixed Argon2id hash of a constant placeholder password
+// used only to equalize login failure timing. It is generated with the exact
+// parameters the application uses for real credentials (m=65536, t=3, p=1), so
+// VerifyPassword performs the full expensive derivation and cannot be
+// short-circuited by parameter mismatch or formatting checks. It must never be
+// used as an actual credential.
+const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=1$ZHVtbXktc2FsdC0wMDAwMA$cdoRn3bRo7V04z6QlZWHn9pGD3rPYmfy4jNnee+vDNI"
 
 func (s *Security) newSession(ctx context.Context, user domain.User) (Tokens, error) {
 	now := s.now().UTC()
@@ -115,7 +159,7 @@ func (s *Security) newSession(ctx context.Context, user domain.User) (Tokens, er
 	}
 	accessToken, expiresAt, err := s.tokens.Issue(user.ID, sessionID, user.IsAdmin, now)
 	if err != nil {
-		_ = s.repository.RevokeRefreshSession(ctx, refreshHash, now)
+		s.revokeRefreshQuietly(ctx, refreshHash)
 		return Tokens{}, domain.NewError(domain.ErrorInternal, errors.New("issue access token"))
 	}
 	return Tokens{AccessToken: accessToken, RefreshToken: refreshToken, ExpiresAt: expiresAt, RefreshExpiresAt: session.ExpiresAt}, nil
@@ -165,7 +209,7 @@ func (s *Security) Refresh(ctx context.Context, oldToken string) (Tokens, error)
 	}
 	accessToken, expiresAt, err := s.tokens.Issue(user.ID, sessionID, user.IsAdmin, now)
 	if err != nil {
-		_ = s.repository.RevokeRefreshSession(ctx, refreshHash, now)
+		s.revokeRefreshQuietly(ctx, refreshHash)
 		flight.err = domain.NewError(domain.ErrorInternal, errors.New("issue access token"))
 		return Tokens{}, flight.err
 	}
@@ -354,7 +398,9 @@ func (s *Security) AuthenticateAPIKey(ctx context.Context, credential string) (P
 	if !s.limiter.allow(key.ID, now) {
 		return Principal{}, domain.NewError(domain.ErrorRateLimited, errors.New("API key rate limit exceeded"))
 	}
-	_ = s.repository.TouchAPIKey(ctx, key.ID, now)
+	if err := s.repository.TouchAPIKey(ctx, key.ID, now); err != nil {
+		s.logger.Warn("api key touch failed", "api_key_id", key.ID, "error", err)
+	}
 	return Principal{Kind: "api_key", ID: key.ID, ProjectID: key.ProjectID, Scopes: key.Scopes}, nil
 }
 
@@ -379,7 +425,19 @@ func (s *Security) AdminOverview(ctx context.Context, actor Principal, projectID
 }
 
 func (s *Security) recordFailure(ctx context.Context, action, targetType, targetID string) {
-	_ = s.repository.RecordAudit(ctx, domain.AuditEvent{ActorType: "system", Action: action, TargetType: targetType, TargetID: targetID, OccurredAt: s.now().UTC()})
+	event := domain.AuditEvent{ActorType: "system", Action: action, TargetType: targetType, TargetID: targetID, OccurredAt: s.now().UTC()}
+	if err := s.repository.RecordAudit(ctx, event); err != nil {
+		s.logger.Warn("security audit record failed", "action", action, "target", targetType, "target_id", targetID, "error", err)
+	}
+}
+
+// revokeRefreshQuietly best-effort revokes a refresh session created for a
+// session whose access token could not be issued. The failure is logged
+// without any credential material.
+func (s *Security) revokeRefreshQuietly(ctx context.Context, hash []byte) {
+	if err := s.repository.RevokeRefreshSession(ctx, hash, s.now().UTC()); err != nil {
+		s.logger.Warn("refresh session revocation failed", "error", err)
+	}
 }
 
 func normalizeEmail(value string) (string, error) {
@@ -408,6 +466,27 @@ type keyBucket struct {
 	last   time.Time
 }
 
+// loginEmailPerMinute and loginEmailBurst define the dedicated, stricter
+// rate-limit tier for per-account login attempts. The general tier used for
+// API keys (~120 requests per minute per key) would permit roughly 7200
+// password guesses per hour against a single account; bounding the per-account
+// email bucket to 10 attempts per minute (burst 5) cuts that to 600 per hour.
+// The client IP bucket keeps the general tier: it still bounds distributed
+// sprays while a legitimate user signing into several accounts from one
+// address is not punished.
+const (
+	loginEmailPerMinute = 10
+	loginEmailBurst     = 5
+)
+
+// maxLimiterBuckets bounds each per-limiter bucket map. The login limiters are
+// reachable unauthenticated, so without a cap a client rotating emails or
+// addresses could grow the map without limit. When the map is at capacity a
+// NEW key first triggers an expiry sweep; if no room is reclaimed the new key
+// fails closed (rate limited) instead of growing the map. Keys already
+// admitted always keep working, so legitimate concurrent users are unaffected.
+const maxLimiterBuckets = 4096
+
 type keyLimiter struct {
 	mu        sync.Mutex
 	perMinute float64
@@ -432,11 +511,27 @@ func (l *keyLimiter) allow(id string, now time.Time) bool {
 		}
 		l.lastSweep = now
 	}
+	if _, exists := l.buckets[id]; !exists && len(l.buckets) >= maxLimiterBuckets {
+		// Map is at capacity from key spraying: reclaim expired buckets and,
+		// if still full, fail the new key closed without inserting it.
+		staleBefore := now.Add(-2 * time.Minute)
+		for key, bucket := range l.buckets {
+			if bucket.last.Before(staleBefore) {
+				delete(l.buckets, key)
+			}
+		}
+		if len(l.buckets) >= maxLimiterBuckets {
+			return false
+		}
+	}
 	bucket, exists := l.buckets[id]
 	if !exists {
 		bucket = keyBucket{tokens: l.burst, last: now}
+	} else if refill := now.Sub(bucket.last).Minutes() * l.perMinute; refill > 0 {
+		// A backward clock jump (NTP correction, test clock injection) must
+		// not drain the bucket through a negative refill.
+		bucket.tokens += refill
 	}
-	bucket.tokens += now.Sub(bucket.last).Minutes() * l.perMinute
 	if bucket.tokens > l.burst {
 		bucket.tokens = l.burst
 	}
@@ -455,3 +550,10 @@ func (l *keyLimiter) remove(id string) {
 	delete(l.buckets, id)
 	l.mu.Unlock()
 }
+
+// loginEmailKey and loginIPKey scope separate limiter buckets per account and
+// per client address so rotating IPs cannot outrun an account limit and one IP
+// cannot spray every account.
+func loginEmailKey(email string) string { return "email:" + strings.ToLower(email) }
+
+func loginIPKey(remoteIP string) string { return "ip:" + remoteIP }

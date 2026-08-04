@@ -45,7 +45,7 @@ func TestKnowledgeHTTPProjectIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentials, err := security.Login(ctx, firstUser.Email, "correct horse battery staple")
+	credentials, err := security.Login(ctx, firstUser.Email, "correct horse battery staple", "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}

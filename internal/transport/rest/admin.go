@@ -3,7 +3,9 @@ package rest
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/application"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/transport/httpruntime"
 )
 
 type AdminHandler struct {
@@ -76,6 +79,18 @@ type projectPage struct {
 	HasPrevious bool
 }
 
+// renderTemplate executes the page template and logs mid-write failures at
+// warn so a dropped render is not silent. Page content is intentionally not
+// logged.
+func renderTemplate(w http.ResponseWriter, r *http.Request, tmpl *template.Template, data any) {
+	if err := tmpl.Execute(w, data); err != nil {
+		slog.Warn("render admin page failed",
+			"request_id", httpruntime.RequestID(r.Context()),
+			"error", err,
+		)
+	}
+}
+
 func adminHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
@@ -97,7 +112,7 @@ func (h *AdminHandler) page(w http.ResponseWriter, r *http.Request) {
 			page.Holds, _ = h.security.ListLegalHolds(r.Context(), application.Principal{Kind: "user", ID: page.User, UserID: page.User, Admin: true}, page.ProjectID)
 		}
 	}
-	_ = adminTemplate.Execute(w, page)
+	renderTemplate(w, r, adminTemplate, page)
 }
 func (h *AdminHandler) login(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
@@ -108,8 +123,13 @@ func (h *AdminHandler) login(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, "invalid form")
 		return
 	}
-	tokens, err := h.security.Login(r.Context(), r.FormValue("email"), r.FormValue("password"))
+	tokens, err := h.security.Login(r.Context(), r.FormValue("email"), r.FormValue("password"), clientIP(r))
 	if err != nil {
+		var domainError *domain.Error
+		if errors.As(err, &domainError) && domainError.Code() == domain.ErrorRateLimited {
+			h.redirectError(w, r, "too many login attempts, try again later")
+			return
+		}
 		h.redirectError(w, r, "invalid credentials")
 		return
 	}
@@ -141,14 +161,22 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && strings.EqualFold(parsed.Host, r.Host) && (parsed.Scheme == "https" || parsed.Scheme == "http")
 }
 func (h *AdminHandler) logout(w http.ResponseWriter, r *http.Request) {
+	revocationFailed := false
 	if actor, ok := h.actor(w, r); ok && h.csrf(r) {
 		if c, e := r.Cookie("ogm_refresh"); e == nil {
-			_ = h.security.Logout(r.Context(), c.Value)
+			if err := h.security.Logout(r.Context(), c.Value); err != nil {
+				slog.Warn("admin logout could not revoke refresh session", "error", err)
+				revocationFailed = true
+			}
 		}
 		_ = actor
 		for _, n := range []string{"ogm_access", "ogm_refresh", "ogm_csrf", "ogm_key_submission"} {
 			h.clearCookie(w, n)
 		}
+	}
+	if revocationFailed {
+		h.redirectError(w, r, "signed out locally, but server session revocation failed")
+		return
 	}
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
@@ -202,7 +230,7 @@ func (h *AdminHandler) key(w http.ResponseWriter, r *http.Request) {
 	page.Secret = secret
 	page.Submission = randomToken()
 	h.setCookie(w, "ogm_key_submission", page.Submission, false, time.Hour)
-	_ = adminTemplate.Execute(w, page)
+	renderTemplate(w, r, adminTemplate, page)
 }
 func (h *AdminHandler) revokeKey(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.authorized(w, r)
@@ -231,7 +259,7 @@ func (h *AdminHandler) memoryDetail(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, "authentication failed")
 		return
 	}
-	_ = memoryTemplate.Execute(w, memoryPage{User: a.ID, CSRF: csrf.Value, ProjectID: r.URL.Query().Get("project"), Detail: detail})
+	renderTemplate(w, r, memoryTemplate, memoryPage{User: a.ID, CSRF: csrf.Value, ProjectID: r.URL.Query().Get("project"), Detail: detail})
 }
 func (h *AdminHandler) projectDetail(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.actor(w, r)
@@ -258,7 +286,7 @@ func (h *AdminHandler) projectDetail(w http.ResponseWriter, r *http.Request) {
 	if len(memories) == 25 {
 		page.Next = offset + 25
 	}
-	_ = projectTemplate.Execute(w, page)
+	renderTemplate(w, r, projectTemplate, page)
 }
 func (h *AdminHandler) evidenceDetail(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.actor(w, r)
@@ -272,7 +300,7 @@ func (h *AdminHandler) evidenceDetail(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, "evidence not found")
 		return
 	}
-	_ = evidenceTemplate.Execute(w, memoryPage{User: a.ID, ProjectID: projectID, Detail: detail})
+	renderTemplate(w, r, evidenceTemplate, memoryPage{User: a.ID, ProjectID: projectID, Detail: detail})
 }
 func (h *AdminHandler) memoryStatus(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.authorized(w, r)

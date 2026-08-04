@@ -3,6 +3,7 @@ package rest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -103,6 +104,138 @@ func testAdminLoginRoundTrip(t *testing.T, secure bool) {
 	}
 }
 
+func TestAdminLoginRateLimitsAndUnknownEmailIsIdentical(t *testing.T) {
+	ctx := context.Background()
+	database, err := storesqlite.Open(ctx, filepath.Join(t.TempDir(), "admin-limit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Initialize(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := auth.NewTokenManager("test", strings.Repeat("k", 32), time.Hour)
+	security := application.NewSecurity(database, manager, 24*time.Hour, 60, 1)
+	if _, err := security.BootstrapAdmin(ctx, "admin@example.test", "long-test-password"); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAdminHandler(security)
+	login := func(email, password string) *httptest.ResponseRecorder {
+		form := url.Values{"email": {email}, "password": {password}}
+		request := httptest.NewRequest(http.MethodPost, "/admin/login", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recorder := httptest.NewRecorder()
+		handler.login(recorder, request)
+		return recorder
+	}
+	errorMessage := func(response *httptest.ResponseRecorder) string {
+		if response.Code != http.StatusSeeOther {
+			t.Fatalf("login status = %d", response.Code)
+		}
+		location, err := url.Parse(response.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return location.Query().Get("error")
+	}
+	if message := errorMessage(login("admin@example.test", "wrong password")); message != "invalid credentials" {
+		t.Fatalf("first login message = %q", message)
+	}
+	limited := errorMessage(login("admin@example.test", "wrong password"))
+	if limited != "too many login attempts, try again later" {
+		t.Fatalf("limited login message = %q", limited)
+	}
+	if message := errorMessage(login("unknown@example.test", "wrong password")); message != limited {
+		t.Fatalf("unknown email login message = %q, want identical %q", message, limited)
+	}
+}
+
+func TestAdminLogoutClearsCookiesAndSurfacesRevocationFailure(t *testing.T) {
+	ctx := context.Background()
+	database, err := storesqlite.Open(ctx, filepath.Join(t.TempDir(), "logout-fail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Initialize(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := auth.NewTokenManager("test", strings.Repeat("k", 32), time.Hour)
+	security := application.NewSecurity(database, manager, 24*time.Hour, 60, 10)
+	if _, err := security.BootstrapAdmin(ctx, "admin@example.test", "long-test-password"); err != nil {
+		t.Fatal(err)
+	}
+	loginRequest := httptest.NewRequest(http.MethodPost, "/admin/login", strings.NewReader(url.Values{"email": {"admin@example.test"}, "password": {"long-test-password"}}.Encode()))
+	loginRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mock := httptest.NewRecorder()
+	NewAdminHandler(security).login(mock, loginRequest)
+	var access, refresh *http.Cookie
+	for _, cookie := range mock.Result().Cookies() {
+		switch cookie.Name {
+		case "ogm_access":
+			access = cookie
+		case "ogm_refresh":
+			refresh = cookie
+		}
+	}
+	if access == nil || refresh == nil {
+		t.Fatal("login did not issue session cookies")
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/admin/logout", strings.NewReader("csrf=csrf-value"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "ogm_access", Value: access.Value})
+	request.AddCookie(&http.Cookie{Name: "ogm_refresh", Value: refresh.Value})
+	request.AddCookie(&http.Cookie{Name: "ogm_csrf", Value: "csrf-value"})
+	response := httptest.NewRecorder()
+	failing := application.NewSecurity(logoutFailStore{Database: database, revokeErr: errors.New("revocation transport failed")}, manager, 24*time.Hour, 60, 10)
+	NewAdminHandler(failing).logout(response, request)
+	location, err := url.Parse(response.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if location.Query().Get("error") == "" {
+		t.Fatalf("logout revocation failure was not surfaced: %q", location)
+	}
+	cleared := map[string]bool{}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.MaxAge < 0 {
+			cleared[cookie.Name] = true
+		}
+	}
+	for _, name := range []string{"ogm_access", "ogm_refresh", "ogm_csrf", "ogm_key_submission"} {
+		if !cleared[name] {
+			t.Fatalf("cookie %s was not cleared after failed revocation", name)
+		}
+	}
+
+	// Happy path: successful revocation clears cookies and redirects cleanly.
+	request2 := httptest.NewRequest(http.MethodPost, "/admin/logout", strings.NewReader("csrf=csrf-value"))
+	request2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request2.AddCookie(&http.Cookie{Name: "ogm_access", Value: access.Value})
+	request2.AddCookie(&http.Cookie{Name: "ogm_refresh", Value: refresh.Value})
+	request2.AddCookie(&http.Cookie{Name: "ogm_csrf", Value: "csrf-value"})
+	response2 := httptest.NewRecorder()
+	NewAdminHandler(application.NewSecurity(database, manager, 24*time.Hour, 60, 10)).logout(response2, request2)
+	location2, err := url.Parse(response2.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if location2.Query().Get("error") != "" || location2.Path != "/admin" {
+		t.Fatalf("happy-path logout location = %q", location2)
+	}
+}
+
+// logoutFailStore embeds the real SQLite store and fails session revocation.
+type logoutFailStore struct {
+	*storesqlite.Database
+	revokeErr error
+}
+
+func (s logoutFailStore) RevokeRefreshSession(context.Context, []byte, time.Time) error {
+	return s.revokeErr
+}
+
 func TestAdminDoesNotExposeTokenFieldsOnLoginPage(t *testing.T) {
 	response := httptest.NewRecorder()
 	NewAdminHandler(nil).page(response, httptest.NewRequest(http.MethodGet, "/admin", nil))
@@ -128,7 +261,7 @@ func TestAdminAPIKeyPageReturnsUsableCredentialAndFreshSubmission(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := security.Login(ctx, admin.Email, "long-test-password")
+	tokens, err := security.Login(ctx, admin.Email, "long-test-password", "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +313,7 @@ func TestAdminMissingCSRFCookieDoesNotConsumeRefreshToken(t *testing.T) {
 	manager, _ := auth.NewTokenManager("test", strings.Repeat("k", 32), time.Hour)
 	security := application.NewSecurity(database, manager, 24*time.Hour, 60, 10)
 	admin, _ := security.BootstrapAdmin(ctx, "admin@example.test", "long-test-password")
-	tokens, _ := security.Login(ctx, admin.Email, "long-test-password")
+	tokens, _ := security.Login(ctx, admin.Email, "long-test-password", "127.0.0.1")
 	request := httptest.NewRequest(http.MethodGet, "/admin", nil)
 	request.AddCookie(&http.Cookie{Name: "ogm_refresh", Value: tokens.RefreshToken})
 	response := httptest.NewRecorder()
@@ -189,5 +322,26 @@ func TestAdminMissingCSRFCookieDoesNotConsumeRefreshToken(t *testing.T) {
 	}
 	if _, err := security.Refresh(ctx, tokens.RefreshToken); err != nil {
 		t.Fatalf("missing CSRF consumed refresh token: %v", err)
+	}
+}
+
+func TestAdminTemplateRenderFailureIsLoggedAtWarnWithoutFailingRequest(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	writer := &restFailingResponseWriter{header: make(http.Header), writeErr: errors.New("client disconnected")}
+	handler := NewAdminHandler(nil)
+	handler.page(writer, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if !strings.Contains(logs.String(), `"msg":"render admin page failed"`) ||
+		!strings.Contains(logs.String(), `"error":"client disconnected"`) {
+		t.Fatalf("template render failure was not logged at warn: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "OGM administration") {
+		t.Fatalf("page content was logged: %s", logs.String())
+	}
+	if !writer.wroteHeader {
+		t.Fatal("page render did not commit response headers before the write error")
 	}
 }
