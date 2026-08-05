@@ -1,139 +1,73 @@
+<div align="center">
+
 # OGM Lightweight
 
-OGM Lightweight is the lightweight, single-binary runtime in the
-[OpenGraphMemory](https://github.com/ardiannurcahya/open-graph-memory) family.
-It is designed for one device or one container and uses a local SQLite
-database instead of the multi-service OpenGraphMemory stack.
+**Persistent memory service for AI coding agents**
 
-> [!IMPORTANT]
-> The current release provides configuration, SQLite lifecycle and migrations,
-> process lifecycle, health checks, authentication, project authorization,
-> scoped project API keys, REST APIs, retrieval, graph operations, and MCP over
-> Streamable HTTP and stdio. See
-> [Agent harness integration](docs/agent-harness.md) before attempting to
-> connect an AI client.
+A lightweight, single-binary runtime in the [OpenGraphMemory](https://github.com/ardiannurcahya/open-graph-memory) family.
 
-## Current Capabilities
+[![Go Version](https://img.shields.io/badge/go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev/)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Docker](https://img.shields.io/badge/docker-ready-2496ED?style=flat&logo=docker)](Dockerfile)
+[![Release](https://img.shields.io/github/v/release/ardiannurcahya/ogm-lightweight)](https://github.com/ardiannurcahya/ogm-lightweight/releases)
 
-| Capability                                  | Status            |
-| ------------------------------------------- | ----------------- |
-| One Go server process                       | Available         |
-| Local SQLite persistence foundation         | Available         |
-| Forward-only, checksum-verified migrations  | Available         |
-| Docker packaging and persistent volume      | Available (static config validation only in constrained environments) |
-| `GET /health` and `GET /ready`              | Available         |
-| Graceful shutdown                           | Available         |
-| Authentication and project authorization   | Available         |
-| Scoped project API keys                     | Available         |
-| Episode and structured memory persistence   | Available         |
-| REST memory lifecycle API                   | Available         |
-| Memory retrieval and ranking                | Available         |
-| MCP Streamable HTTP and stdio               | Available         |
-| Native backup/restore/integrity CLI          | Available         |
-| Versioned project export/import and retention| Available         |
-| Minimal server-rendered admin console        | Available         |
-| OpenGraphMemory API or schema compatibility | Not provided      |
+[Getting Started](#quick-start) | [Documentation](#documentation) | [Contributing](CONTRIBUTING.md)
 
-## What Is This For
+</div>
 
-OGM Lightweight is a **persistent memory service for AI coding agents**. It
-stores, retrieves, and manages knowledge that agents accumulate across sessions:
-bug investigations, architecture decisions, troubleshooting history, and
-codebase context.
+---
 
-### Use Cases
+## Overview
 
-**AI agent memory.** Agents call `memory_observe` to store evidence (error logs,
-command output, code changes), `memory_commit` to save durable conclusions, and
-`memory_recall` to find relevant knowledge when starting a new task. Multiple
-agents on the same project share knowledge through project-scoped API keys.
+OGM Lightweight is a **persistent memory service for AI coding agents**. It stores, retrieves, and manages knowledge that agents accumulate across sessions — bug investigations, architecture decisions, troubleshooting history, and codebase context.
 
-```text
-Agent A finds: "SQLITE_BUSY in checkout caused by writer contention,
-solution: bounded retry in transaction.go"
-→ memory_commit → stored permanently
-→ weeks later, Agent B encounters similar error
-→ memory_recall("SQLITE_BUSY") → finds previous solution
-```
+Designed for **one device or one container** using a local SQLite database instead of the multi-service OpenGraphMemory stack.
 
-**Personal knowledge base.** Store and search troubleshooting history,
-configuration decisions, bug investigations, and architecture decisions with
-full provenance and audit trail.
+### Key Features
 
-**Temporal knowledge graph.** Track relationships between repositories, files,
-symbols, and dependencies that change over time. Recall with `as_of` to get the
-state at a specific point.
-
-**Compliance and legal hold.** Preserve evidence that must not be deleted. Place
-legal holds on specific memories, entities, or entire projects. Automatic
-retention policy with configurable cutoff.
-
-### What It Is Not
-
-- Not a vector database — uses exact match, FTS5, and graph traversal, not embeddings.
-- Not for high-throughput — SQLite single-writer, 4-connection pool.
-- Not for multi-server — one binary, one SQLite file, no horizontal scaling.
-- Not for large-scale data — FTS and graph traversal slow beyond ~100K memories.
-
-## Data Model
-
-| Concept | Description |
+| Feature | Description |
 |---------|-------------|
-| **Episode** | Immutable raw observation (error log, command output, code change). |
-| **Memory** | Durable conclusion built from episodes. Has type, confidence, status, and version history. |
-| **Entity** | Named thing in the codebase (repository, file, symbol, dependency). Has temporal versions. |
-| **Relation** | Typed connection between entities (depends_on, imports, calls). |
-| **Trait** | Scoped knowledge attached to a memory (preference, procedure, negative warning). |
-| **Ontology** | Registry of allowed entity types, relation predicates, and their schemas. |
+| Single Binary | One Go server process, no external dependencies |
+| SQLite Persistence | Local database with forward-only migrations |
+| Memory Lifecycle | Store, retrieve, and manage agent knowledge |
+| MCP Integration | Streamable HTTP and stdio protocol support |
+| Project Scoping | Multi-agent support with project-scoped API keys |
+| Docker Ready | Containerized deployment with persistent volumes |
+| Admin Console | Minimal server-rendered management interface |
+| Backup & Restore | Native CLI tools for data lifecycle management |
 
-Memories progress through statuses: `active` → `archived` or `invalidated`.
-Corrections create new versions that supersede old ones. All mutations are
-audited with idempotency keys.
+### What It's For
 
-## Quick Start With Docker
+- **AI Agent Memory** — Agents call `memory_observe` to store evidence, `memory_commit` to save conclusions, and `memory_recall` to find relevant knowledge
+- **Personal Knowledge Base** — Search troubleshooting history, configuration decisions, and bug investigations
+- **Temporal Knowledge Graph** — Track relationships between repositories, files, symbols, and dependencies
+- **Compliance & Legal Hold** — Preserve evidence with configurable retention policies
 
-Requirements: Docker Engine and Docker Compose v2.
+### What It's Not
+
+- Not a vector database — uses exact match, FTS5, and graph traversal
+- Not for high-throughput — SQLite single-writer, 4-connection pool
+- Not for multi-server — one binary, one SQLite file, no horizontal scaling
+- Not for large-scale data — optimized for ~100K memories
+
+## Quick Start
+
+### With Docker
 
 ```bash
 git clone https://github.com/ardiannurcahya/ogm-lightweight.git
 cd ogm-lightweight
-docker compose config --quiet
 docker compose up -d --build
 ```
 
-Verify the process and database:
+Verify it's running:
 
 ```bash
 curl --fail http://127.0.0.1:8080/health
-curl --fail http://127.0.0.1:8080/ready
+# Expected: {"status":"ok"}
 ```
 
-Expected responses:
-
-```json
-{"status":"ok"}
-{"status":"ready"}
-```
-
-Stop without deleting data:
-
-```bash
-docker compose down
-```
-
-The named volume `memory-data` retains `/data/memory.db`. Do not run
-`docker compose down -v` unless you intentionally want to delete that volume.
-
-The bundled Compose file is intended for a trusted local device. OGM
-Lightweight provides application authentication but not TLS. Terminate TLS at
-a trusted local reverse proxy before exposing the service beyond the device.
-Its loopback HTTP configuration sets `MEMORY_ADMIN_SECURE_COOKIES=false` so the
-admin console works locally; production HTTPS deployments must set it to
-`true`.
-
-## Run From Source
-
-Requirements: Go 1.26 or newer.
+### From Source
 
 ```bash
 git clone https://github.com/ardiannurcahya/ogm-lightweight.git
@@ -141,102 +75,77 @@ cd ogm-lightweight
 go run ./cmd/server serve -config config.example.json
 ```
 
-The example configuration listens on `127.0.0.1:8080` and writes `memory.db`
-in the current working directory. Use an absolute database path for a
-persistent installation.
+### Install Prebuilt Binary
 
-Run database migrations without starting the server with:
+Download from the [Releases page](https://github.com/ardiannurcahya/ogm-lightweight/releases). Verify downloads against the release's `SHA256SUMS` file.
 
-```bash
-go run ./cmd/server migrate -config config.example.json
+See [Installation Guide](docs/installation.md) for platform-specific instructions.
+
+## Usage Example
+
+```
+Agent A finds: "SQLITE_BUSY in checkout caused by writer contention,
+solution: bounded retry in transaction.go"
+→ memory_commit → stored permanently
+
+Weeks later, Agent B encounters similar error
+→ memory_recall("SQLITE_BUSY") → finds previous solution
 ```
 
-Run MCP over stdio without opening a listener. Inject credentials through the
-environment, never argv:
+## Data Model
 
-```bash
-MEMORY_MCP_CREDENTIAL='<project-api-key-or-access-token>' \
-MEMORY_MCP_PROJECT_ID='<project-id>' \
-go run ./cmd/server mcp -config config.example.json
-```
-
-The HTTP server exposes authenticated MCP at `POST /mcp`; initialize returns a
-`Mcp-Session-Id`. See [Agent harness integration](docs/agent-harness.md) for
-client configurations and supported protocol limitations.
-
-For compatibility, omitting `serve` and using the legacy `-migrate` flag remain
-supported.
-
-## Install A Prebuilt Binary
-
-Tagged releases can publish archives for Linux, macOS, and Windows on the
-[Releases page](https://github.com/ardiannurcahya/ogm-lightweight/releases).
-Do not assume an archive exists for an unreleased version. Verify every
-download against the release's `SHA256SUMS` file before running it.
-
-See [Install OGM Lightweight](docs/installation.md) for architecture selection,
-checksum verification, recommended paths, and platform-specific commands.
-
-## Configuration
-
-Configuration precedence, from lowest to highest, is:
-
-1. Built-in defaults.
-2. The JSON file selected by `MEMORY_CONFIG_FILE`.
-3. The JSON file selected by `-config`, when supplied.
-4. Individual `MEMORY_*` environment variables.
-
-Use protected environment injection for secrets. Configuration errors identify
-the setting but intentionally omit configured values.
-
-See [Configuration reference](docs/configuration.md) for active and reserved
-settings. Some fields are accepted for forward compatibility but are not yet
-wired to runtime features.
+| Concept | Description |
+|---------|-------------|
+| **Episode** | Immutable raw observation (error log, command output, code change) |
+| **Memory** | Durable conclusion with type, confidence, status, and version history |
+| **Entity** | Named thing in the codebase with temporal versions |
+| **Relation** | Typed connection between entities |
+| **Trait** | Scoped knowledge attached to a memory |
+| **Ontology** | Registry of allowed entity types and relation predicates |
 
 ## Documentation
 
-- [Documentation index](docs/index.md)
-- [Getting started](docs/getting-started.md)
-- [Installation on Linux, macOS, Windows, and Docker](docs/installation.md)
-- [Configuration reference](docs/configuration.md)
-- [Running and operating the service](docs/operations.md)
-- [Agent harness integration status](docs/agent-harness.md)
+- [Getting Started](docs/getting-started.md)
+- [Installation Guide](docs/installation.md)
+- [Configuration Reference](docs/configuration.md)
+- [Operations Guide](docs/operations.md)
+- [Agent Harness Integration](docs/agent-harness.md)
+- [HTTP Runtime Contract](docs/http-runtime.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [HTTP runtime contract](docs/http-runtime.md)
-- [OpenAPI contract](docs/openapi.json)
+- [OpenAPI Specification](docs/openapi.json)
 
-Memory mutation requests use project-scoped idempotency keys. Privileged
-hard-delete has documented SQLite physical-erasure limitations; see
-[Running and operating the service](docs/operations.md).
+## Contributing
 
-## Relationship To OpenGraphMemory
-
-[OpenGraphMemory](https://github.com/ardiannurcahya/open-graph-memory) is the
-full graph platform with a different architecture and product surface. OGM
-Lightweight targets a smaller single-device footprint. It is not currently a
-drop-in replacement and does not claim API, storage, SDK, or schema
-compatibility with OpenGraphMemory.
-
-## Development Verification
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete CI-equivalent workflow,
-test fixture rules, and architecture requirements.
-
-The release acceptance harness is `scripts/test-acceptance.sh`. It runs serial
-low-resource tests and writes repeatable benchmark output to
-`artifacts/benchmarks.txt`; `/artifacts` is ignored because local benchmark output is generated evidence, and local benchmark thresholds are intentionally not
-gates because host load varies. Cross-platform binaries and Docker images are
-built only in CI. A constrained VPS must use native tests and
-`docker compose config --quiet` only, never Docker build/up/image operations.
+Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) before submitting a pull request.
 
 ```bash
-test -z "$(gofmt -l .)"
-go vet ./...
+# Run tests
 go test ./...
-```
 
-Race tests require a Go environment with race-detector support:
+# Run linters
+go vet ./...
+test -z "$(gofmt -l .)"
 
-```bash
+# Run race tests
 go test -race ./...
 ```
+
+## Relationship to OpenGraphMemory
+
+[OpenGraphMemory](https://github.com/ardiannurcahya/open-graph-memory) is the full graph platform with a different architecture and product surface. OGM Lightweight targets a smaller single-device footprint and does not claim API, storage, SDK, or schema compatibility with OpenGraphMemory.
+
+## License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+
+## Acknowledgments
+
+Built as part of the [OpenGraphMemory](https://github.com/ardiannurcahya/open-graph-memory) ecosystem for AI agent memory management.
+
+---
+
+<div align="center">
+
+**[Documentation](docs/index.md)** | **[Report Bug](https://github.com/ardiannurcahya/ogm-lightweight/issues)** | **[Request Feature](https://github.com/ardiannurcahya/ogm-lightweight/issues)**
+
+</div>
