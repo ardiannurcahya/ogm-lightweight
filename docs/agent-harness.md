@@ -1,7 +1,9 @@
 # Agent Harness Integration
 
-OGM Lightweight supports MCP protocol version `2025-03-26` over Streamable HTTP
-and newline-delimited stdio. Both transports call the same application services
+OGM Lightweight implements MCP protocol version `2025-03-26` over Streamable HTTP
+and newline-delimited stdio. Initialization also accepts the newer `2025-11-25`
+client version used by OpenCode 1.18+, then negotiates the implemented
+`2025-03-26` server version. Both transports call the same application services
 as REST, so project RBAC, API-key scopes, redaction, idempotency, limits, and
 audit behavior are identical.
 
@@ -57,6 +59,12 @@ Apply mode performs these steps:
    skill location.
 5. Emit the expected OGM memory tool list so the agent can use the engine.
 
+For local binary connectors, apply mode also creates a dedicated MCP config next
+to the protected env file. It points to the same absolute SQLite database path
+with `database.auto_migrate=false`. This is required when the HTTP service and a
+stdio harness run concurrently: the service owns migration coordination while
+stdio clients take only a shared service lock.
+
 It does not bootstrap admins, create projects, create API keys, migrate the
 database, or start the engine. Those belong to the engine setup flow.
 
@@ -99,6 +107,18 @@ export MEMORY_MCP_PROJECT_ID='<project-id>'
 ogm-lm mcp -config /path/to/config.json
 ```
 
+Do not point a concurrent stdio process at an engine config that has
+`database.auto_migrate=true`. Use the harness installer or a dedicated config:
+
+```json
+{
+  "database": {
+    "path": "/absolute/path/to/memory.db",
+    "auto_migrate": false
+  }
+}
+```
+
 ### OpenCode
 
 ```json
@@ -106,7 +126,7 @@ ogm-lm mcp -config /path/to/config.json
   "mcp": {
     "ogm": {
       "type": "local",
-      "command": ["ogm-lm", "mcp", "-config", "/path/to/config.json"],
+      "command": ["sh", "-lc", "set -a; . ~/.config/ogm-lightweight/env; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec ogm-lm mcp -config ~/.config/ogm-lightweight/mcp.json"],
       "environment": {
         "MEMORY_MCP_CREDENTIAL": "{env:OGM_API_KEY}",
         "MEMORY_MCP_PROJECT_ID": "{env:OGM_PROJECT_ID}"
@@ -177,8 +197,12 @@ omit `Origin`.
   prompts, roots, sampling, completion, elicitation, or logging methods.
 - JSON-RPC batches are supported up to the configured bound. Stdio framing is
   one JSON value (single request or batch) per line.
-- Initialization negotiates the supported `2025-03-26` version and rejects
-  unsupported versions.
+- Initialization accepts client versions `2025-03-26` and `2025-11-25`, and
+  responds with the implemented `2025-03-26` version. Other versions are rejected.
+- Tool calls accept the optional MCP `_meta` object used by newer clients.
+- Successful tool `structuredContent` is always an object. Array results such as
+  recall are wrapped as `{ "result": [...] }`; text content remains the raw JSON
+  array for compatibility. An empty recall is a successful no-match result.
 - Access-token validity in stdio depends on the configured signing key and live
   session record. Project API keys are recommended for harness processes.
 - OGM Lightweight is not API, storage, or SDK compatible with OpenGraphMemory.

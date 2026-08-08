@@ -26,6 +26,11 @@ const (
 	maxStdioLine     = 1 << 20
 )
 
+var acceptedProtocolVersions = map[string]struct{}{
+	ProtocolVersion: {},
+	"2025-11-25":    {},
+}
+
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -439,7 +444,11 @@ func validInitialize(message request) bool {
 			Version string `json:"version"`
 		} `json:"clientInfo"`
 	}
-	return decodeStrict(message.Params, &p) == nil && p.ProtocolVersion == ProtocolVersion && jsonObject(p.Capabilities) && p.ClientInfo.Name != "" && p.ClientInfo.Version != ""
+	if decodeStrict(message.Params, &p) != nil {
+		return false
+	}
+	_, supported := acceptedProtocolVersions[p.ProtocolVersion]
+	return supported && jsonObject(p.Capabilities) && p.ClientInfo.Name != "" && p.ClientInfo.Version != ""
 }
 
 func jsonObject(raw json.RawMessage) bool {

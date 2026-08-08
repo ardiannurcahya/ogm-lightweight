@@ -117,7 +117,8 @@ ogm-lm --h opencode --engine binary --apply
 ```
 
 Apply mode writes `~/.config/ogm-lightweight/env` with `0600` permissions,
-updates the harness MCP config when a known path exists, and installs an
+creates a dedicated stdio config with `auto_migrate=false`, updates the harness
+MCP config when a known path exists, and installs an
 `ogm-memory` skill/policy file for supported local harnesses. It does not create
 an admin, project, API key, database, or engine process.
 
@@ -132,6 +133,16 @@ ogm-lm harness doctor --harness opencode
 
 See [Agent harness integration](agent-harness.md) for exact JSON snippets,
 supported harness aliases, and manual stdio configuration.
+
+Verify OpenCode after installation:
+
+```bash
+opencode mcp list
+# Expected: ogm connected
+```
+
+Then call `memory_recall` with a unique text query. An empty array is a valid
+success response and means the project has no matching active memory yet.
 
 ## Agent Workflow Example
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/config"
+	storesqlite "github.com/ardiannurcahya/ogm-lightweight/internal/infrastructure/sqlite"
 	serverruntime "github.com/ardiannurcahya/ogm-lightweight/internal/runtime"
 )
 
@@ -263,6 +264,36 @@ func TestMCPUsesProtectedEnvironmentAndKeepsProtocolOnStdout(t *testing.T) {
 	}
 }
 
+func TestMCPReportsActionableDatabaseLockConflict(t *testing.T) {
+	t.Setenv("MEMORY_MCP_CREDENTIAL", "protected-key")
+	t.Setenv("MEMORY_MCP_PROJECT_ID", "project-id")
+	deps := stubDependencies()
+	deps.mcp = func(context.Context, config.Config, io.Reader, io.Writer, string, string, *slog.Logger) error {
+		return storesqlite.ErrDatabaseInUse
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"mcp"}, &stdout, &stderr, deps); code != 1 {
+		t.Fatalf("run code = %d", code)
+	}
+	if !strings.Contains(stderr.String(), "database.auto_migrate=false") || strings.Contains(stderr.String(), "protected-key") {
+		t.Fatalf("MCP diagnostic = %q", stderr.String())
+	}
+}
+
+func TestServeReportsActionableDatabaseLockConflict(t *testing.T) {
+	deps := stubDependencies()
+	deps.serve = func(context.Context, config.Config, *slog.Logger) error {
+		return storesqlite.ErrDatabaseInUse
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"serve"}, &stdout, &stderr, deps); code != 1 {
+		t.Fatalf("run code = %d", code)
+	}
+	if !strings.Contains(stderr.String(), "stop stale MCP/service processes") {
+		t.Fatalf("server diagnostic = %q", stderr.String())
+	}
+}
+
 func TestHarnessShortcutPrintKeepsPreviewSideEffectFree(t *testing.T) {
 	directory := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", directory)
@@ -298,9 +329,14 @@ func TestHarnessApplyDispatchesWithoutProvisioningEngine(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", directory)
 	deps := stubDependencies()
 	loaded := false
-	deps.load = func(string) (config.Config, error) {
+	deps.load = func(path string) (config.Config, error) {
 		loaded = true
-		return config.Default(), nil
+		if path != filepath.Join(directory, "ogm-lightweight", "config.json") {
+			t.Fatalf("loaded path = %q", path)
+		}
+		cfg := config.Default()
+		cfg.Database.Path = "/var/lib/ogm/memory.db"
+		return cfg, nil
 	}
 	called := false
 	deps.harness = func(_ context.Context, got config.Config, options serverruntime.HarnessOptions, _ io.Writer, _ *slog.Logger) error {
@@ -308,7 +344,7 @@ func TestHarnessApplyDispatchesWithoutProvisioningEngine(t *testing.T) {
 		if options.Harness != "claude-code" || options.Engine != "docker" || options.Mode != serverruntime.HarnessModeInstall || !options.Apply || options.Project != "default" {
 			t.Fatalf("harness options = %+v", options)
 		}
-		if got.Database.Path != "memory.db" {
+		if got.Database.Path != "/var/lib/ogm/memory.db" {
 			t.Fatalf("database config = %+v", got.Database)
 		}
 		return nil
@@ -317,7 +353,7 @@ func TestHarnessApplyDispatchesWithoutProvisioningEngine(t *testing.T) {
 	if code := run(context.Background(), []string{"harness", "install", "--harness", "claude", "--engine", "docker", "--apply"}, &stdout, &stderr, deps); code != 0 {
 		t.Fatalf("run code = %d stderr = %q", code, stderr.String())
 	}
-	if !called || loaded {
+	if !called || !loaded {
 		t.Fatalf("called=%t loaded=%t", called, loaded)
 	}
 	if _, err := os.Stat(filepath.Join(directory, "ogm-lightweight", "config.json")); !errors.Is(err, os.ErrNotExist) {

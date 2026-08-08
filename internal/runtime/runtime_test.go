@@ -285,6 +285,68 @@ func TestMCPOptionsFollowConfiguration(t *testing.T) {
 	}
 }
 
+func TestHarnessInstallWritesSelfContainedOpenCodeConnectorAndSkill(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", directory)
+	t.Setenv("OGM_API_KEY", "key-with-'quote")
+	t.Setenv("OGM_PROJECT_ID", "project-id")
+	cfg := config.Default()
+	cfg.Database.Path = filepath.Join(directory, "engine", "memory.db")
+	options := HarnessOptions{Harness: "opencode", Engine: "binary", Apply: true, ConfigPath: filepath.Join(directory, "engine.json"), BinaryName: "/usr/local/bin/ogm-lm"}
+	result, err := RunHarness(context.Background(), cfg, options, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.WroteEnv || !result.WroteHarness || !result.WroteSkill || result.MCPConfigPath == "" {
+		t.Fatalf("harness result = %+v", result)
+	}
+	connector, err := os.ReadFile(result.MCPConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(connector, []byte(`"auto_migrate": false`)) || !bytes.Contains(connector, []byte(cfg.Database.Path)) {
+		t.Fatalf("connector config = %s", connector)
+	}
+	harnessConfig, err := os.ReadFile(result.HarnessPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{result.EnvPath, result.MCPConfigPath, "MEMORY_MCP_CREDENTIAL"} {
+		if !bytes.Contains(harnessConfig, []byte(marker)) {
+			t.Fatalf("harness config missing %q: %s", marker, harnessConfig)
+		}
+	}
+	skill, err := os.ReadFile(result.SkillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"name: ogm-memory", "Typed Content", "memory_recall", "memory_forget"} {
+		if !bytes.Contains(skill, []byte(marker)) {
+			t.Fatalf("skill missing %q: %s", marker, skill)
+		}
+	}
+	for _, path := range []string{result.EnvPath, result.MCPConfigPath, result.HarnessPath, result.SkillPath} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode for %s = %v", path, info.Mode().Perm())
+		}
+	}
+}
+
+func TestHarnessHTTPSnippetMatchesHarnessShape(t *testing.T) {
+	opencode := harnessSnippet(normalizeHarnessOptions(HarnessOptions{Harness: "opencode", Engine: "http"}))
+	if !strings.Contains(opencode, `"mcp"`) || !strings.Contains(opencode, `"type": "remote"`) || !strings.Contains(opencode, `{env:OGM_API_KEY}`) {
+		t.Fatalf("OpenCode HTTP snippet = %s", opencode)
+	}
+	claude := harnessSnippet(normalizeHarnessOptions(HarnessOptions{Harness: "claude-code", Engine: "http"}))
+	if !strings.Contains(claude, `"mcpServers"`) || !strings.Contains(claude, `"type": "http"`) {
+		t.Fatalf("Claude HTTP snippet = %s", claude)
+	}
+}
+
 type synchronizedBuffer struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer

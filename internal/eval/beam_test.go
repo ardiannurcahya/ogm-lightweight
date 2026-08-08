@@ -15,31 +15,31 @@ import (
 )
 
 type beamDataset struct {
-	Description string                    `json:"description"`
-	Version     string                    `json:"version"`
-	Categories  map[string]string         `json:"categories"`
-	Memories    []beamMemory              `json:"memories"`
-	Questions   []beamQuestion            `json:"questions"`
+	Description string            `json:"description"`
+	Version     string            `json:"version"`
+	Categories  map[string]string `json:"categories"`
+	Memories    []beamMemory      `json:"memories"`
+	Questions   []beamQuestion    `json:"questions"`
 }
 
 type beamMemory struct {
-	ID          string         `json:"id"`
-	Type        string         `json:"type"`
-	Content     map[string]any `json:"content"`
-	Confidence  float64        `json:"confidence"`
-	ObservedAt  string         `json:"observed_at"`
+	ID         string         `json:"id"`
+	Type       string         `json:"type"`
+	Content    map[string]any `json:"content"`
+	Confidence float64        `json:"confidence"`
+	ObservedAt string         `json:"observed_at"`
 }
 
 type beamQuestion struct {
-	ID              string   `json:"id"`
-	Question        string   `json:"question"`
-	ExpectedIDs     []string `json:"expected_memory_ids"`
-	SupersededIDs   []string `json:"superseded_ids,omitempty"`
-	Category        string   `json:"category"`
-	MustContain     string   `json:"must_contain,omitempty"`
-	MustContainOne  []string `json:"must_contain_one_of,omitempty"`
-	TemporalAsOf    string   `json:"temporal_as_of,omitempty"`
-	Note            string   `json:"note,omitempty"`
+	ID             string   `json:"id"`
+	Question       string   `json:"question"`
+	ExpectedIDs    []string `json:"expected_memory_ids"`
+	SupersededIDs  []string `json:"superseded_ids,omitempty"`
+	Category       string   `json:"category"`
+	MustContain    string   `json:"must_contain,omitempty"`
+	MustContainOne []string `json:"must_contain_one_of,omitempty"`
+	TemporalAsOf   string   `json:"temporal_as_of,omitempty"`
+	Note           string   `json:"note,omitempty"`
 }
 
 func TestBEAMRecallQuality(t *testing.T) {

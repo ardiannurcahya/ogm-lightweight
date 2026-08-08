@@ -201,6 +201,38 @@ func TestStreamableHTTPAuthenticationSessionsAndRequestIDs(t *testing.T) {
 	}
 }
 
+func TestStdioNegotiatesOpenCodeProtocolVersion(t *testing.T) {
+	fixture := newFixture(t)
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"opencode","version":"1.18.15"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+	}, "\n") + "\n"
+	var output bytes.Buffer
+	if err := fixture.server.ServeStdio(context.Background(), strings.NewReader(input), &output, fixture.key, fixture.projectID); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `"protocolVersion":"2025-03-26"`) || !strings.Contains(output.String(), `"name":"memory_recall"`) {
+		t.Fatalf("OpenCode negotiation output = %s", output.String())
+	}
+}
+
+func TestStdioAcceptsOpenCodeToolMetadata(t *testing.T) {
+	fixture := newFixture(t)
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"opencode","version":"1.18.15"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_recall","arguments":{"text":"integration verification","limit":1},"_meta":{"progressToken":1}}}`,
+	}, "\n") + "\n"
+	var output bytes.Buffer
+	if err := fixture.server.ServeStdio(context.Background(), strings.NewReader(input), &output, fixture.key, fixture.projectID); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), `"code":-32602`) || !strings.Contains(output.String(), `"isError":false`) || !strings.Contains(output.String(), `"structuredContent":{"result":[]}`) {
+		t.Fatalf("OpenCode tool metadata output = %s", output.String())
+	}
+}
+
 func TestStdioBatchMixedMessagesAndNullID(t *testing.T) {
 	fixture := newFixture(t)
 	input := strings.Join([]string{
@@ -401,6 +433,25 @@ func TestToolRuntimeBoundsErrorsAndStrictResourceURI(t *testing.T) {
 			t.Errorf("URI %q response = %+v", uri, result)
 		}
 	}
+}
+
+func TestMemoryCommitSchemaDocumentsTypedContent(t *testing.T) {
+	for _, candidate := range tools() {
+		if candidate.Name != "memory_commit" {
+			continue
+		}
+		encoded, err := json.Marshal(candidate.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range []string{"bugfix={summary,root_cause,fix,verification}", "fact={subject,value,unit}", "Do not add undeclared top-level fields"} {
+			if !bytes.Contains(encoded, []byte(marker)) {
+				t.Fatalf("memory_commit schema missing %q: %s", marker, encoded)
+			}
+		}
+		return
+	}
+	t.Fatal("memory_commit tool is missing")
 }
 
 func mcpHTTPRequest(fixture fixture, body string) *http.Request {

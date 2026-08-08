@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Added OpenCode 1.18+ MCP initialization compatibility for client protocol
+  `2025-11-25` while negotiating the implemented `2025-03-26` server version.
+- Accepted optional MCP `_meta` tool-call metadata and normalized successful
+  `structuredContent` to an object for strict clients.
+- Hardened harness installation with a dedicated `auto_migrate=false` stdio
+  config, absolute database paths, protected env loading, and shell-safe values.
+- Expanded the generated `ogm-memory` skill with typed-content contracts,
+  idempotency guidance, provenance workflow, cleanup, and safety rules.
+- Added actionable diagnostics for HTTP/stdio database lock conflicts and
+  regression tests for current OpenCode wire payloads and installer output.
+
 All notable changes to OGM Lightweight are documented in this file.
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the project is pre-1.0, minor versions may include API, CLI, MCP, configuration, or storage changes that require operator review.

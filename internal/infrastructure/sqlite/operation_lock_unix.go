@@ -32,7 +32,7 @@ func openOperationLockFile(path string) (*os.File, error) {
 	}
 	return file, nil
 }
-func unlockAdvisory(file *os.File) error { return unix.Flock(int(file.Fd()), unix.LOCK_UN) }
+func unlockAdvisory(file *os.File) error        { return unix.Flock(int(file.Fd()), unix.LOCK_UN) }
 func downgradeAdvisoryLock(file *os.File) error { return unix.Flock(int(file.Fd()), unix.LOCK_SH) }
 func isAdvisoryLockBusy(err error) bool {
 	return errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN)

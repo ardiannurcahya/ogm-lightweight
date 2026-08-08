@@ -17,10 +17,10 @@ import (
 )
 
 type locomoConversation struct {
-	SampleID     string                          `json:"sample_id"`
-	QA           []locomoQA                      `json:"qa"`
-	Conversation map[string]any                  `json:"conversation"`
-	Observation  map[string]any                  `json:"observation"`
+	SampleID     string         `json:"sample_id"`
+	QA           []locomoQA     `json:"qa"`
+	Conversation map[string]any `json:"conversation"`
+	Observation  map[string]any `json:"observation"`
 }
 
 type locomoQA struct {
@@ -152,12 +152,16 @@ func TestLoCoMoRecallQuality(t *testing.T) {
 			capsules, err := graph.Recall(ctx, actor, query)
 			if err != nil {
 				q := qa.Question
-			if len(q) > 50 { q = q[:50] }
-			t.Logf("Recall error for %q: %v", q, err)
+				if len(q) > 50 {
+					q = q[:50]
+				}
+				t.Logf("Recall error for %q: %v", q, err)
 				continue
 			}
 			q := qa.Question
-			if len(q) > 50 { q = q[:50] }
+			if len(q) > 50 {
+				q = q[:50]
+			}
 			if len(capsules) > 0 {
 				t.Logf("Recall hit: query=%s got %d capsules", query.Text[:min(len(query.Text), 40)], len(capsules))
 			}
