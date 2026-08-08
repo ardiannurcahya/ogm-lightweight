@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/config"
+	storesqlite "github.com/ardiannurcahya/ogm-lightweight/internal/infrastructure/sqlite"
 	serverruntime "github.com/ardiannurcahya/ogm-lightweight/internal/runtime"
 )
 
@@ -123,7 +124,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 	}
 	harnessCommand := cmd.name == "harness"
 	cfg := config.Default()
-	if !harnessCommand {
+	loadHarnessConfig := harnessCommand && (cmd.apply || cmd.harnessMode == serverruntime.HarnessModeDoctor)
+	if !harnessCommand || loadHarnessConfig {
 		var err error
 		cfg, err = deps.load(cmd.configFile)
 		if err != nil {
@@ -158,6 +160,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 		}
 	case "serve":
 		if err := deps.serve(ctx, cfg, logger); err != nil {
+			if errors.Is(err, storesqlite.ErrDatabaseInUse) {
+				fmt.Fprintln(stderr, "server error: database is used by another OGM process; stop stale MCP/service processes before restarting the migration-owning HTTP service")
+			}
 			logger.Error("server stopped", "operation", "server.run", "result", "internal")
 			return 1
 		}
@@ -169,6 +174,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 			return 1
 		}
 		if err := deps.mcp(ctx, cfg, os.Stdin, stdout, credential, projectID, logger); err != nil {
+			if errors.Is(err, storesqlite.ErrDatabaseInUse) {
+				fmt.Fprintln(stderr, "MCP error: database is used by the HTTP service; use a separate MCP config with database.auto_migrate=false and the same database.path")
+			}
 			logger.Error("MCP stdio stopped", "operation", "mcp.stdio", "result", "failed")
 			return 1
 		}

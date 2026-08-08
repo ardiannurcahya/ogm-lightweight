@@ -1,5 +1,39 @@
 # Troubleshooting
 
+## OpenCode Reports `invalid params` During MCP Connection
+
+OpenCode 1.18+ initializes with MCP protocol `2025-11-25` and may include
+`_meta` on tool calls. Use a build that accepts this client version and tool
+metadata. `opencode mcp list` must show the OGM connector as `connected`.
+
+## MCP Stdio Stops While The HTTP Service Is Active
+
+If both processes use a config with `database.auto_migrate=true`, each attempts
+to coordinate migration and the stdio process can fail with a database-in-use
+error. Keep automatic migration on the long-running HTTP service and use a
+dedicated stdio config with the same absolute database path and
+`auto_migrate=false`. `ogm-lm harness install --harness opencode --apply`
+generates this layout automatically.
+
+If the HTTP service cannot restart after replacing a connector, stop any stale
+`ogm-lm mcp` child process that still references the old migration-enabled
+config, then restart the service. Current CLI builds report this lock conflict
+explicitly instead of only logging a generic server failure.
+
+## Tool Succeeds Server-Side But OpenCode Rejects The Response
+
+MCP `structuredContent` must be an object. Current builds wrap array-valued
+results as `{ "result": [...] }`. An empty `memory_recall` result is successful;
+it does not indicate a transport or authorization failure.
+
+## `memory_commit` Returns `invalid_argument`
+
+Typed content is strict. Use only the fields documented in the tool schema and
+installed `ogm-memory` skill. For example, a `fact` accepts `subject`, `value`,
+and optional `unit`; arbitrary fields such as `scope` are rejected. Store raw
+evidence with `memory_observe`, then reference the returned episode ID from
+`memory_commit`.
+
 ## The Process Does Not Start
 
 Run the executable in a terminal or inspect process-manager/container logs.

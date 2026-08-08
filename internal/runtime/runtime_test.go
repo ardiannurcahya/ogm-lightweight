@@ -81,6 +81,7 @@ func TestRunServesNotReadyAndRefusesMigrationWhileActive(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- Run(ctx, cfg, logger) }()
 	waitForLog(t, &output, "server started")
+	waitForLog(t, &output, "migrations are pending")
 
 	response, err := http.Get("http://" + address + "/ready")
 	if err != nil {
@@ -258,6 +259,20 @@ func TestServeHTTPForcesCloseAfterShutdownTimeout(t *testing.T) {
 	}
 }
 
+func TestMaintenanceRequiresApplyForDestructiveOperations(t *testing.T) {
+	for _, operation := range []string{"restore", "vacuum"} {
+		t.Run(operation, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Database.Path = filepath.Join(t.TempDir(), "maintenance.db")
+			logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+			err := Maintenance(context.Background(), cfg, MaintenanceOptions{Operation: operation}, &bytes.Buffer{}, logger)
+			if err == nil || !strings.Contains(err.Error(), "requires -apply") {
+				t.Fatalf("Maintenance(%s, apply=false) error = %v, want requires -apply", operation, err)
+			}
+		})
+	}
+}
+
 func TestMCPOptionsFollowConfiguration(t *testing.T) {
 	cfg := config.Default()
 	cfg.MCP.AllowedOrigins = []string{"https://agent.example"}
@@ -267,6 +282,68 @@ func TestMCPOptionsFollowConfiguration(t *testing.T) {
 	options := mcpOptions(cfg)
 	if len(options.AllowedOrigins) != 1 || options.AllowedOrigins[0] != "https://agent.example" || options.SessionTTL != 7*time.Minute || options.MaxSessions != 17 || options.MaxBatchSize != 41 {
 		t.Fatalf("MCP options = %+v", options)
+	}
+}
+
+func TestHarnessInstallWritesSelfContainedOpenCodeConnectorAndSkill(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", directory)
+	t.Setenv("OGM_API_KEY", "key-with-'quote")
+	t.Setenv("OGM_PROJECT_ID", "project-id")
+	cfg := config.Default()
+	cfg.Database.Path = filepath.Join(directory, "engine", "memory.db")
+	options := HarnessOptions{Harness: "opencode", Engine: "binary", Apply: true, ConfigPath: filepath.Join(directory, "engine.json"), BinaryName: "/usr/local/bin/ogm-lm"}
+	result, err := RunHarness(context.Background(), cfg, options, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.WroteEnv || !result.WroteHarness || !result.WroteSkill || result.MCPConfigPath == "" {
+		t.Fatalf("harness result = %+v", result)
+	}
+	connector, err := os.ReadFile(result.MCPConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(connector, []byte(`"auto_migrate": false`)) || !bytes.Contains(connector, []byte(cfg.Database.Path)) {
+		t.Fatalf("connector config = %s", connector)
+	}
+	harnessConfig, err := os.ReadFile(result.HarnessPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{result.EnvPath, result.MCPConfigPath, "MEMORY_MCP_CREDENTIAL"} {
+		if !bytes.Contains(harnessConfig, []byte(marker)) {
+			t.Fatalf("harness config missing %q: %s", marker, harnessConfig)
+		}
+	}
+	skill, err := os.ReadFile(result.SkillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"name: ogm-memory", "Typed Content", "memory_recall", "memory_forget"} {
+		if !bytes.Contains(skill, []byte(marker)) {
+			t.Fatalf("skill missing %q: %s", marker, skill)
+		}
+	}
+	for _, path := range []string{result.EnvPath, result.MCPConfigPath, result.HarnessPath, result.SkillPath} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("mode for %s = %v", path, info.Mode().Perm())
+		}
+	}
+}
+
+func TestHarnessHTTPSnippetMatchesHarnessShape(t *testing.T) {
+	opencode := harnessSnippet(normalizeHarnessOptions(HarnessOptions{Harness: "opencode", Engine: "http"}))
+	if !strings.Contains(opencode, `"mcp"`) || !strings.Contains(opencode, `"type": "remote"`) || !strings.Contains(opencode, `{env:OGM_API_KEY}`) {
+		t.Fatalf("OpenCode HTTP snippet = %s", opencode)
+	}
+	claude := harnessSnippet(normalizeHarnessOptions(HarnessOptions{Harness: "claude-code", Engine: "http"}))
+	if !strings.Contains(claude, `"mcpServers"`) || !strings.Contains(claude, `"type": "http"`) {
+		t.Fatalf("Claude HTTP snippet = %s", claude)
 	}
 }
 

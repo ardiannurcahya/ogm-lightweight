@@ -54,22 +54,23 @@ type HarnessOptions struct {
 }
 
 type HarnessResult struct {
-	Harness      string
-	Engine       string
-	Mode         HarnessMode
-	ProjectID    string
-	ProjectName  string
-	ConfigPath   string
-	EnvPath      string
-	HarnessPath  string
-	SkillPath    string
-	CredentialOK bool
-	WroteEnv     bool
-	WroteHarness bool
-	WroteSkill   bool
-	Tools        []string
-	Snippet      string
-	Warnings     []string
+	Harness       string
+	Engine        string
+	Mode          HarnessMode
+	ProjectID     string
+	ProjectName   string
+	ConfigPath    string
+	EnvPath       string
+	MCPConfigPath string
+	HarnessPath   string
+	SkillPath     string
+	CredentialOK  bool
+	WroteEnv      bool
+	WroteHarness  bool
+	WroteSkill    bool
+	Tools         []string
+	Snippet       string
+	Warnings      []string
 }
 
 // Run keeps the single-binary process alive until cancellation. HTTP and
@@ -91,8 +92,18 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	defer database.Close()
-	if err := database.Initialize(ctx, cfg.Database.AutoMigrate); err != nil && !errors.Is(err, storesqlite.ErrMigrationNeeded) {
-		return err
+	if err := database.Initialize(ctx, cfg.Database.AutoMigrate); err != nil {
+		if errors.Is(err, storesqlite.ErrMigrationNeeded) {
+			// auto_migrate=false with pending migrations is the documented
+			// local-dev path: keep serving, but make the stale schema visible.
+			logger.Warn("database migrations are pending; data-plane endpoints may fail until ogm-lm migrate runs",
+				"operation", "server.run",
+				"auto_migrate", cfg.Database.AutoMigrate,
+				"result", "migration_pending",
+			)
+		} else {
+			return err
+		}
 	}
 	if cfg.Database.AutoMigrate {
 		if err := operationLock.Downgrade(); err != nil {
@@ -219,7 +230,6 @@ func Harness(ctx context.Context, cfg config.Config, options HarnessOptions, out
 
 func RunHarness(ctx context.Context, cfg config.Config, options HarnessOptions, logger *slog.Logger) (HarnessResult, error) {
 	_ = ctx
-	_ = cfg
 	options = normalizeHarnessOptions(options)
 	if !validHarness(options.Harness) {
 		return HarnessResult{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("unsupported harness"))
@@ -227,7 +237,7 @@ func RunHarness(ctx context.Context, cfg config.Config, options HarnessOptions, 
 	if !validHarnessEngine(options.Engine) {
 		return HarnessResult{}, domain.NewError(domain.ErrorInvalidArgument, errors.New("unsupported harness engine"))
 	}
-	result := HarnessResult{Harness: options.Harness, Engine: options.Engine, Mode: options.Mode, ProjectName: options.Project, ConfigPath: options.ConfigPath, EnvPath: options.EnvPath, Tools: append([]string(nil), harnessTools...)}
+	result := HarnessResult{Harness: options.Harness, Engine: options.Engine, Mode: options.Mode, ProjectName: options.Project, ConfigPath: options.ConfigPath, EnvPath: options.EnvPath, MCPConfigPath: harnessMCPConfigPath(options), Tools: append([]string(nil), harnessTools...)}
 	result.Snippet = harnessSnippet(options)
 	result.HarnessPath = harnessConfigPath(options.Harness)
 	result.SkillPath = harnessSkillPath(options.Harness)
@@ -251,6 +261,11 @@ func RunHarness(ctx context.Context, cfg config.Config, options HarnessOptions, 
 		return result, err
 	}
 	result.WroteEnv = true
+	if options.Engine != "http" {
+		if err := writeHarnessMCPConfig(result.MCPConfigPath, cfg.Database.Path); err != nil {
+			return result, err
+		}
+	}
 	if err := writeHarnessConfig(options.Harness, result.HarnessPath, result.Snippet); err != nil {
 		result.Warnings = append(result.Warnings, err.Error())
 	} else if result.HarnessPath != "" && options.Harness != "stdio" && options.Harness != "http" {
@@ -335,8 +350,34 @@ func writeHarnessEnv(path, secret, projectID string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	content := "OGM_API_KEY=" + secret + "\nOGM_PROJECT_ID=" + projectID + "\n"
-	return os.WriteFile(path, []byte(content), 0o600)
+	content := "OGM_API_KEY=" + shellQuote(secret) + "\nOGM_PROJECT_ID=" + shellQuote(projectID) + "\n"
+	return writePrivateFile(path, []byte(content))
+}
+
+func harnessMCPConfigPath(options HarnessOptions) string {
+	if options.Engine == "http" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(options.EnvPath), "mcp.json")
+}
+
+func writeHarnessMCPConfig(path, databasePath string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	absoluteDatabasePath, err := filepath.Abs(filepath.Clean(databasePath))
+	if err != nil {
+		return errors.New("resolve MCP database path")
+	}
+	content := map[string]any{"database": map[string]any{"path": absoluteDatabasePath, "auto_migrate": false}}
+	encoded, err := json.MarshalIndent(content, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivateFile(path, append(encoded, '\n'))
 }
 
 func harnessConfigPath(harness string) string {
@@ -374,11 +415,16 @@ func writeHarnessSkill(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(harnessSkillContent()), 0o600)
+	return writePrivateFile(path, []byte(harnessSkillContent()))
 }
 
 func harnessSkillContent() string {
-	return `# OGM Agent Memory
+	return `---
+name: ogm-memory
+description: Use OGM durable project memory safely before, during, and after non-trivial work.
+---
+
+# OGM Agent Memory
 
 Use the configured OGM MCP server as durable project memory.
 
@@ -389,6 +435,33 @@ Use the configured OGM MCP server as durable project memory.
 3. Call memory_observe for concrete evidence such as errors, command output, code locations, or decisions.
 4. Call memory_commit only for durable conclusions supported by observed evidence.
 5. Use memory_feedback or memory_forget when a memory is stale, incorrect, or no longer safe to use.
+
+## Tool Contract
+
+- memory_recall: Search by text, exact metadata, entity key, or time. An empty result is successful and means no matching active memory exists.
+- memory_observe: Store immutable, redacted evidence first. Keep the returned episode ID for provenance.
+- memory_commit: Store only durable conclusions and attach supporting episode IDs. Use a stable idempotency key.
+- memory_inspect: Check provenance, evidence, feedback, status, and history before trusting or changing a memory.
+- memory_feedback: Confirm, reject, correct, supersede, merge, mark stale, or verify existing memory.
+- memory_forget: Archive by default. Use invalidate only for unsafe knowledge. Never hard-delete unless the user explicitly requests it and owner authorization is available.
+
+## Typed Content
+
+- bugfix: summary, root_cause, fix, verification
+- decision: decision, rationale, optional alternatives
+- preference: subject, preference, optional context
+- procedure: name, non-empty steps, optional prerequisites
+- research: question, finding, optional sources
+- trading: instrument, thesis, optional risk and timeframe
+- learning: topic, lesson, optional application
+- fact: subject, value, optional unit
+- custom: non-empty object
+
+Do not add undeclared top-level fields to typed content. Put extension data under extensions when that memory type supports it.
+
+## Idempotency And Cleanup
+
+Use stable, operation-specific idempotency keys so retries do not duplicate episodes, memories, feedback, or archive operations. For temporary verification data, archive the test memory after validating recall and inspect it with include_inactive when confirming cleanup.
 
 ## Safety
 
@@ -404,7 +477,7 @@ func writeHarnessConfig(harness, path, snippet string) error {
 		return err
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return os.WriteFile(path, []byte(snippet+"\n"), 0o600)
+		return writePrivateFile(path, []byte(snippet+"\n"))
 	} else if err != nil {
 		return err
 	}
@@ -416,7 +489,14 @@ func writeHarnessConfig(harness, path, snippet string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, merged, 0o600)
+	return writePrivateFile(path, merged)
+}
+
+func writePrivateFile(path string, content []byte) error {
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 func mergeHarnessConfig(harness string, existing, snippet []byte) ([]byte, error) {
@@ -495,11 +575,31 @@ func stripJSONComments(input []byte) []byte {
 func harnessSnippet(options HarnessOptions) string {
 	command, args := harnessCommand(options)
 	if options.Engine == "http" || options.Harness == "http" {
+		if options.Harness == "opencode" {
+			return fmt.Sprintf(`{
+  "mcp": {
+    "ogm": {
+      "type": "remote",
+      "url": "%s",
+      "oauth": false,
+      "headers": {
+        "Authorization": "Bearer {env:OGM_API_KEY}",
+        "MCP-Project-ID": "{env:OGM_PROJECT_ID}"
+      }
+    }
+  }
+}`, options.Endpoint)
+		}
 		return fmt.Sprintf(`{
-  "url": "%s",
-  "headers": {
-    "Authorization": "Bearer ${OGM_API_KEY}",
-    "MCP-Project-ID": "${OGM_PROJECT_ID}"
+  "mcpServers": {
+    "ogm": {
+      "type": "http",
+      "url": "%s",
+      "headers": {
+        "Authorization": "Bearer ${OGM_API_KEY}",
+        "MCP-Project-ID": "${OGM_PROJECT_ID}"
+      }
+    }
   }
 }`, options.Endpoint)
 	}
@@ -540,12 +640,18 @@ func harnessCommand(options HarnessOptions) (string, []string) {
 	}
 	switch options.Engine {
 	case "docker":
-		return "docker", []string{"exec", "-i", "-e", "MEMORY_MCP_CREDENTIAL", "-e", "MEMORY_MCP_PROJECT_ID", "ogm-lightweight", "ogm-lm", "mcp"}
+		command := fmt.Sprintf("set -a; . %s; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec docker exec -i -e MEMORY_MCP_CREDENTIAL -e MEMORY_MCP_PROJECT_ID ogm-lightweight ogm-lm mcp", shellQuote(options.EnvPath))
+		return "sh", []string{"-lc", command}
 	case "script":
-		return "sh", []string{"-lc", fmt.Sprintf("%s mcp -config %s", options.BinaryName, shellQuote(options.ConfigPath))}
+		return harnessShellCommand(options, options.BinaryName)
 	default:
-		return options.BinaryName, []string{"mcp", "-config", options.ConfigPath}
+		return harnessShellCommand(options, options.BinaryName)
 	}
+}
+
+func harnessShellCommand(options HarnessOptions, binary string) (string, []string) {
+	command := fmt.Sprintf("set -a; . %s; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec %s mcp -config %s", shellQuote(options.EnvPath), shellQuote(binary), shellQuote(harnessMCPConfigPath(options)))
+	return "sh", []string{"-lc", command}
 }
 
 func shellQuote(value string) string {
@@ -567,6 +673,9 @@ func printHarnessResult(output io.Writer, result HarnessResult) {
 	}
 	if result.SkillPath != "" {
 		fmt.Fprintf(output, "Skill: %s (%s)\n", status, result.SkillPath)
+	}
+	if result.MCPConfigPath != "" {
+		fmt.Fprintf(output, "MCP config: %s\n", result.MCPConfigPath)
 	}
 	fmt.Fprintf(output, "MCP connector: %s\nTools:\n", status)
 	for _, tool := range result.Tools {

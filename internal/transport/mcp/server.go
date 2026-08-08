@@ -26,6 +26,11 @@ const (
 	maxStdioLine     = 1 << 20
 )
 
+var acceptedProtocolVersions = map[string]struct{}{
+	ProtocolVersion: {},
+	"2025-11-25":    {},
+}
+
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -63,7 +68,6 @@ type session struct {
 	projectID, actorKind, actorID, principalSessionID string
 	initialized, closed                               bool
 	active                                            map[string]context.CancelFunc
-	seen                                              map[string]struct{}
 	expiresAt                                         time.Time
 	mu                                                sync.Mutex
 }
@@ -440,7 +444,11 @@ func validInitialize(message request) bool {
 			Version string `json:"version"`
 		} `json:"clientInfo"`
 	}
-	return decodeStrict(message.Params, &p) == nil && p.ProtocolVersion == ProtocolVersion && jsonObject(p.Capabilities) && p.ClientInfo.Name != "" && p.ClientInfo.Version != ""
+	if decodeStrict(message.Params, &p) != nil {
+		return false
+	}
+	_, supported := acceptedProtocolVersions[p.ProtocolVersion]
+	return supported && jsonObject(p.Capabilities) && p.ClientInfo.Name != "" && p.ClientInfo.Version != ""
 }
 
 func jsonObject(raw json.RawMessage) bool {
@@ -556,7 +564,7 @@ func (s *Server) originAllowed(raw string) bool {
 }
 
 func newSession(projectID string, actor application.Principal, expiry time.Time) *session {
-	return &session{projectID: projectID, actorKind: actor.Kind, actorID: actor.ID, principalSessionID: actor.SessionID, active: make(map[string]context.CancelFunc), seen: make(map[string]struct{}), expiresAt: expiry}
+	return &session{projectID: projectID, actorKind: actor.Kind, actorID: actor.ID, principalSessionID: actor.SessionID, active: make(map[string]context.CancelFunc), expiresAt: expiry}
 }
 func (s *Server) cleanupLocked(now time.Time) {
 	for id, state := range s.sessions {
@@ -619,16 +627,27 @@ func (state *session) expired(now time.Time) bool {
 	defer state.mu.Unlock()
 	return !state.expiresAt.IsZero() && !now.Before(state.expiresAt)
 }
+
+// reserve marks a request ID as outstanding so that concurrent batches cannot
+// process the same ID twice, mirroring the active-cancellation map lifecycle.
+// Unlike the former permanent seen set, an ID is released again by remove when
+// the request completes or cancels, so a client may legitimately reuse an ID
+// later in the session (JSON-RPC 2.0 only requires uniqueness per outstanding
+// request), and memory stays bounded by in-flight concurrency.
+// The reservation inserts a nil cancel entry so the ID is present in a
+// concurrent close() snapshot; close() skips nil entries on purpose because a
+// still-activating request cancels itself: activate() re-checks closed and
+// invokes its context cancel when the session is already closed.
 func (state *session) reserve(id string) bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.seen == nil {
-		state.seen = make(map[string]struct{})
+	if state.active == nil {
+		state.active = make(map[string]context.CancelFunc)
 	}
-	if _, exists := state.seen[id]; exists {
+	if _, exists := state.active[id]; exists {
 		return false
 	}
-	state.seen[id] = struct{}{}
+	state.active[id] = nil
 	return true
 }
 func (state *session) activate(id string, cancel context.CancelFunc) {
@@ -637,7 +656,16 @@ func (state *session) activate(id string, cancel context.CancelFunc) {
 		state.active = make(map[string]context.CancelFunc)
 	}
 	state.active[id] = cancel
+	closed := state.closed
 	state.mu.Unlock()
+	// close() snapshots active and cancels only entries that already hold a
+	// cancel function, so an activation racing with close() would otherwise
+	// leave its request context uncancelled. Re-checking closed under the
+	// same lock closes that window: the cancel still is recorded, but it is
+	// invoked immediately when the session has already been closed.
+	if closed {
+		cancel()
+	}
 }
 func (state *session) add(id string, cancel context.CancelFunc) { state.activate(id, cancel) }
 func (state *session) remove(id string)                         { state.mu.Lock(); delete(state.active, id); state.mu.Unlock() }
@@ -656,10 +684,16 @@ func (state *session) close() {
 		return
 	}
 	state.closed = true
+	cancels := make([]context.CancelFunc, 0, len(state.active))
 	for _, cancel := range state.active {
-		cancel()
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
 	}
 	state.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 func (state *session) ready() bool {
 	state.mu.Lock()

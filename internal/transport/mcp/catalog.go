@@ -34,6 +34,8 @@ func boundedString(description string, maximum int) map[string]any {
 	return map[string]any{"type": "string", "description": description, "maxLength": maximum}
 }
 
+const typedContentDescription = "Strict type-specific content, bounded to 128 KiB. Allowed fields: bugfix={summary,root_cause,fix,verification}; decision={decision,rationale,alternatives}; preference={subject,preference,context}; procedure={name,steps,prerequisites}; research={question,finding,sources}; trading={instrument,thesis,risk,timeframe}; learning={topic,lesson,application}; fact={subject,value,unit}; custom=any non-empty object. Do not add undeclared top-level fields."
+
 func tools() []tool {
 	references := map[string]any{
 		"type": "array", "maxItems": 100,
@@ -45,7 +47,7 @@ func tools() []tool {
 	return []tool{
 		{Name: "memory_recall", Description: "Recall bounded, explainable memory capsules for the authorized project.", InputSchema: schema(map[string]any{"text": map[string]any{"type": "string", "maxLength": 4096}, "exact": map[string]any{"type": "object", "maxProperties": 6, "additionalProperties": map[string]any{"type": "string", "maxLength": 2048}}, "entity_key": map[string]any{"type": "string", "maxLength": 2048}, "as_of": map[string]any{"type": "string", "format": "date-time"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}), Annotations: map[string]any{"readOnlyHint": true}},
 		{Name: "memory_observe", Description: "Persist one immutable, redacted evidence episode.", InputSchema: schema(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"observation", "message", "command", "command_output", "file", "code", "tool_call", "tool_result", "error", "event"}}, "observation": map[string]any{"description": "JSON evidence, bounded to 256 KiB"}, "metadata": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"repository": boundedString("Repository", 2048), "branch": boundedString("Branch", 2048), "commit": boundedString("Commit", 2048), "file": boundedString("File", 2048), "symbol": boundedString("Symbol", 2048), "command": boundedString("Command", 2048), "runtime": boundedString("Runtime", 2048), "dependency": boundedString("Dependency", 2048), "tool": boundedString("Tool", 2048), "session": boundedString("Session", 2048)}}, "observed_at": map[string]any{"type": "string", "format": "date-time"}, "idempotency_key": stringProperty("Stable operation key")}, "kind", "observation", "idempotency_key")},
-		{Name: "memory_commit", Description: "Commit a typed durable memory supported by episode evidence.", InputSchema: schema(map[string]any{"type": map[string]any{"type": "string", "enum": []string{"bugfix", "decision", "preference", "procedure", "research", "trading", "learning", "fact", "custom"}}, "content": map[string]any{"type": "object", "description": "Strict type-specific content, bounded to 128 KiB"}, "confidence": map[string]any{"type": "number", "minimum": 0, "maximum": 1}, "episodes": references, "idempotency_key": stringProperty("Stable operation key")}, "type", "content", "confidence", "episodes", "idempotency_key")},
+		{Name: "memory_commit", Description: "Commit a typed durable memory supported by episode evidence.", InputSchema: schema(map[string]any{"type": map[string]any{"type": "string", "enum": []string{"bugfix", "decision", "preference", "procedure", "research", "trading", "learning", "fact", "custom"}}, "content": map[string]any{"type": "object", "description": typedContentDescription}, "confidence": map[string]any{"type": "number", "minimum": 0, "maximum": 1}, "episodes": references, "idempotency_key": stringProperty("Stable operation key")}, "type", "content", "confidence", "episodes", "idempotency_key")},
 		{Name: "memory_feedback", Description: "Confirm, reject, correct, merge, supersede, stale, or verify a memory.", InputSchema: schema(map[string]any{"memory_id": stringProperty("Memory ID"), "kind": map[string]any{"type": "string", "enum": []string{"confirm", "reject", "correct", "supersede", "merge", "stale", "verified"}}, "detail": map[string]any{"type": "object"}, "content": map[string]any{"type": "object"}, "confidence": map[string]any{"type": "number", "minimum": 0, "maximum": 1}, "episodes": references, "target_id": stringProperty("Merge or supersession target"), "idempotency_key": stringProperty("Stable operation key")}, "memory_id", "kind", "idempotency_key")},
 		{Name: "memory_forget", Description: "Archive or invalidate by default; hard delete requires explicit mode and owner privilege.", InputSchema: schema(map[string]any{"memory_id": stringProperty("Memory ID"), "mode": map[string]any{"type": "string", "enum": []string{"archive", "invalidate", "hard_delete"}, "default": "archive"}, "idempotency_key": stringProperty("Required except for hard_delete")}, "memory_id")},
 		{Name: "memory_inspect", Description: "Read bounded memory provenance and ranking explanation; never returns prompts or credentials.", InputSchema: schema(map[string]any{"memory_id": stringProperty("Memory ID"), "include_inactive": map[string]any{"type": "boolean", "default": false}}, "memory_id"), Annotations: map[string]any{"readOnlyHint": true}},
@@ -56,6 +58,7 @@ func (s *Server) callTool(ctx context.Context, actor application.Principal, proj
 	var call struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		Meta      json.RawMessage `json:"_meta,omitempty"`
 	}
 	if err := decodeStrict(raw, &call); err != nil {
 		return nil, err
@@ -213,7 +216,11 @@ func (s *Server) callTool(ctx context.Context, actor application.Principal, proj
 	if err != nil {
 		return nil, domain.NewError(domain.ErrorResourceExhausted, err)
 	}
-	return map[string]any{"content": []map[string]string{{"type": "text", "text": string(encoded)}}, "structuredContent": value, "isError": false}, nil
+	structured := value
+	if _, ok := value.(map[string]any); !ok {
+		structured = map[string]any{"result": value}
+	}
+	return map[string]any{"content": []map[string]string{{"type": "text", "text": string(encoded)}}, "structuredContent": structured, "isError": false}, nil
 }
 
 func resources() []map[string]string {
