@@ -9,14 +9,14 @@ For automatic migration, set `database.auto_migrate` to `true` and start the
 service normally:
 
 ```bash
-ogm-lm serve -config /absolute/path/config.json
+ogm-lw serve -config /absolute/path/config.json
 ```
 
 For controlled production migration, set `database.auto_migrate` to `false`:
 
 ```bash
 ogm-lightweight migrate -config /absolute/path/config.json
-ogm-lm serve -config /absolute/path/config.json
+ogm-lw serve -config /absolute/path/config.json
 ```
 
 The service can remain live but not ready while migrations are pending, but

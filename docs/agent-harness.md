@@ -38,15 +38,15 @@ connector and memory skill/policy config for that existing engine.
 The short form is:
 
 ```bash
-ogm-lm --h opencode
-ogm-lm --h claude-code
+ogm-lw --h opencode
+ogm-lw --h claude-code
 ```
 
 The short form is an alias for the explicit command:
 
 ```bash
-ogm-lm harness install --harness opencode
-ogm-lm harness install --harness claude-code
+ogm-lw harness install --harness opencode
+ogm-lw harness install --harness claude-code
 ```
 
 Apply mode performs these steps:
@@ -71,13 +71,13 @@ database, or start the engine. Those belong to the engine setup flow.
 Supported safe modes:
 
 ```bash
-ogm-lm harness install --harness opencode --dry-run
-ogm-lm harness print --harness claude-code
-ogm-lm harness doctor --harness opencode
-ogm-lm harness install --harness opencode --apply
+ogm-lw harness install --harness opencode --dry-run
+ogm-lw harness print --harness claude-code
+ogm-lw harness doctor --harness opencode
+ogm-lw harness install --harness opencode --apply
 ```
 
-`--dry-run` and the default install preview do not write files or load the
+--dry-run and the default install preview do not write files or load the
 database. `--print` emits only the MCP JSON snippet. `--apply` writes the env
 file and supported harness config. `doctor` verifies `OGM_API_KEY`,
 `OGM_PROJECT_ID`, the selected harness target, skill path, and tool list.
@@ -88,10 +88,10 @@ Supported harness names are `opencode`, `claude-code` (aliases: `claude`,
 Supported engine modes are `binary`, `docker`, `script`, and `http`:
 
 ```bash
-ogm-lm --h opencode --engine binary --apply
-ogm-lm --h opencode --engine docker --apply
-ogm-lm --h claude-code --engine script --command './scripts/ogm-mcp.sh' --apply
-ogm-lm harness print --harness http --engine http --endpoint http://127.0.0.1:8080/mcp
+ogm-lw --h opencode --engine binary --apply
+ogm-lw --h opencode --engine docker --apply
+ogm-lw --h claude-code --engine script --command './scripts/ogm-mcp.sh' --apply
+ogm-lw harness print --harness http --engine http --endpoint http://127.0.0.1:8080/mcp
 ```
 
 ## Stdio
@@ -104,7 +104,7 @@ variables, not command arguments:
 ```bash
 export MEMORY_MCP_CREDENTIAL='<project-api-key-or-access-token>'
 export MEMORY_MCP_PROJECT_ID='<project-id>'
-ogm-lm mcp -config /path/to/config.json
+ogm-lw mcp -config /path/to/config.json
 ```
 
 Do not point a concurrent stdio process at an engine config that has
@@ -126,7 +126,7 @@ Do not point a concurrent stdio process at an engine config that has
   "mcp": {
     "ogm": {
       "type": "local",
-      "command": ["sh", "-lc", "set -a; . ~/.config/ogm-lightweight/env; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec ogm-lm mcp -config ~/.config/ogm-lightweight/mcp.json"],
+      "command": ["sh", "-lc", "set -a; . ~/.config/ogm-lightweight/env; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec ogm-lw mcp -config ~/.config/ogm-lightweight/mcp.json"],
       "environment": {
         "MEMORY_MCP_CREDENTIAL": "{env:OGM_API_KEY}",
         "MEMORY_MCP_PROJECT_ID": "{env:OGM_PROJECT_ID}"
@@ -142,7 +142,7 @@ Do not point a concurrent stdio process at an engine config that has
 {
   "mcpServers": {
     "ogm": {
-      "command": "ogm-lm",
+      "command": "ogm-lw",
       "args": ["mcp", "-config", "/path/to/config.json"],
       "env": {
         "MEMORY_MCP_CREDENTIAL": "${OGM_API_KEY}",
@@ -159,7 +159,7 @@ Do not point a concurrent stdio process at an engine config that has
 {
   "mcpServers": {
     "ogm": {
-      "command": "ogm-lm",
+      "command": "ogm-lw",
       "args": ["mcp", "-config", "/path/to/config.json"],
       "env": {
         "MEMORY_MCP_CREDENTIAL": "${OGM_API_KEY}",

@@ -49,7 +49,7 @@ export MEMORY_BOOTSTRAP_EMAIL=admin@example.com
 export MEMORY_BOOTSTRAP_PASSWORD='use-a-long-random-password'
 ogm-lightweight bootstrap -config /etc/ogm-lightweight/config.json
 unset MEMORY_BOOTSTRAP_EMAIL MEMORY_BOOTSTRAP_PASSWORD
-ogm-lm serve -config /etc/ogm-lightweight/config.json
+ogm-lw serve -config /etc/ogm-lightweight/config.json
 ```
 
 Install the same command under the VPS process manager for persistent startup.
@@ -103,8 +103,8 @@ After the OGM engine is running through Docker, a release binary, a script, or
 HTTP, use the harness installer to connect an agent to that engine:
 
 ```bash
-ogm-lm --h opencode
-ogm-lm --h claude-code
+ogm-lw --h opencode
+ogm-lw --h claude-code
 ```
 
 The shortcut previews by default. Add `--apply` after exporting an existing
@@ -113,7 +113,7 @@ engine credential:
 ```bash
 export OGM_API_KEY='<project-api-key>'
 export OGM_PROJECT_ID='<project-id>'
-ogm-lm --h opencode --engine binary --apply
+ogm-lw --h opencode --engine binary --apply
 ```
 
 Apply mode writes `~/.config/ogm-lightweight/env` with `0600` permissions,
@@ -125,10 +125,10 @@ an admin, project, API key, database, or engine process.
 Useful modes:
 
 ```bash
-ogm-lm --h opencode --dry-run
-ogm-lm --h opencode --print
-ogm-lm --h opencode --apply
-ogm-lm harness doctor --harness opencode
+ogm-lw --h opencode --dry-run
+ogm-lw --h opencode --print
+ogm-lw --h opencode --apply
+ogm-lw harness doctor --harness opencode
 ```
 
 See [Agent harness integration](agent-harness.md) for exact JSON snippets,

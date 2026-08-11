@@ -43,7 +43,7 @@ jobs:
           version="${GITHUB_REF_NAME//\//-}"
           pkg="ogm-lightweight-${version}-${GOOS}-${GOARCH}"
           mkdir -p "dist/${pkg}"
-          go build -trimpath -ldflags="-s -w" -o "dist/${pkg}/ogm-lm${{ matrix.ext }}" ./cmd/server
+          go build -trimpath -ldflags="-s -w" -o "dist/${pkg}/ogm-lw${{ matrix.ext }}" ./cmd/server
           cp README.md CHANGELOG.md config.example.json "dist/${pkg}/"
           if [[ "${{ matrix.ext }}" == ".exe" ]]; then
             (cd dist && zip -r "${pkg}.zip" "${pkg}")

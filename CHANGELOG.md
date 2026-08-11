@@ -54,12 +54,12 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Added the `ogm-lm` release binary name for Linux, macOS, Windows, and Docker images.
+- Added the `ogm-lw` release binary name for Linux, macOS, Windows, and Docker images.
 - Added native one-line harness connector commands:
-  - `ogm-lm --h <harness>`
-  - `ogm-lm harness install --harness <name>`
-  - `ogm-lm harness print --harness <name>`
-  - `ogm-lm harness doctor --harness <name>`
+  - `ogm-lw --h <harness>`
+  - `ogm-lw harness install --harness <name>`
+  - `ogm-lw harness print --harness <name>`
+  - `ogm-lw harness doctor --harness <name>`
 - Added harness connector engine modes: `binary`, `docker`, `script`, and `http`.
 - Added MCP connector generation for OpenCode, Claude Code, Hermes, stdio, and Streamable HTTP endpoints.
 - Added local `ogm-memory` skill/policy installation for supported harnesses.
@@ -69,7 +69,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Renamed packaged release artifacts to include `ogm-lm`; Docker keeps an `ogm-lightweight` symlink for compatibility.
+- Renamed packaged release artifacts to include `ogm-lw`; Docker keeps an `ogm-lightweight` symlink for compatibility.
 - Clarified the engine-first harness connector model: the connector installs MCP config, env references, and skill policy for an existing engine; it does not bootstrap admins, create projects, create API keys, migrate databases, or start the engine.
 - Updated documentation for MVP capabilities, operational commands, agent harness integration, and release binary usage.
 

@@ -292,7 +292,7 @@ func TestHarnessInstallWritesSelfContainedOpenCodeConnectorAndSkill(t *testing.T
 	t.Setenv("OGM_PROJECT_ID", "project-id")
 	cfg := config.Default()
 	cfg.Database.Path = filepath.Join(directory, "engine", "memory.db")
-	options := HarnessOptions{Harness: "opencode", Engine: "binary", Apply: true, ConfigPath: filepath.Join(directory, "engine.json"), BinaryName: "/usr/local/bin/ogm-lm"}
+	options := HarnessOptions{Harness: "opencode", Engine: "binary", Apply: true, ConfigPath: filepath.Join(directory, "engine.json"), BinaryName: "/usr/local/bin/ogm-lw"}
 	result, err := RunHarness(context.Background(), cfg, options, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
 	if err != nil {
 		t.Fatal(err)

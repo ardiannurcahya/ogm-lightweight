@@ -65,7 +65,7 @@ Release binaries for macOS, Linux, and Windows are built only by GitHub Actions.
 
 ## Server Subcommands
 
-The release binary is named `ogm-lm` and supports multiple subcommands (see `cmd/server/main.go`):
+The release binary is named `ogm-lw` and supports multiple subcommands (see `cmd/server/main.go`):
 
 - `serve` (default) - start HTTP server
 - `migrate` - apply migrations and exit

@@ -12,5 +12,9 @@
 /coverage.out
 /server
 /server.exe
+/ogm-lw
+/ogm-lw.exe
+/ogm-lm
+/ogm-lm.exe
 /artifacts/
 internal/eval/artifacts/

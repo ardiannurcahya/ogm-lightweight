@@ -12,11 +12,11 @@ If both processes use a config with `database.auto_migrate=true`, each attempts
 to coordinate migration and the stdio process can fail with a database-in-use
 error. Keep automatic migration on the long-running HTTP service and use a
 dedicated stdio config with the same absolute database path and
-`auto_migrate=false`. `ogm-lm harness install --harness opencode --apply`
+`auto_migrate=false`. `ogm-lw harness install --harness opencode --apply`
 generates this layout automatically.
 
 If the HTTP service cannot restart after replacing a connector, stop any stale
-`ogm-lm mcp` child process that still references the old migration-enabled
+`ogm-lw mcp` child process that still references the old migration-enabled
 config, then restart the service. Current CLI builds report this lock conflict
 explicitly instead of only logging a generic server failure.
 
