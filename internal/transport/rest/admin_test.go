@@ -17,6 +17,7 @@ import (
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/application"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/auth"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/codebase"
 	storesqlite "github.com/ardiannurcahya/ogm-lightweight/internal/infrastructure/sqlite"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/transport/httpruntime"
 )
@@ -343,5 +344,55 @@ func TestAdminTemplateRenderFailureIsLoggedAtWarnWithoutFailingRequest(t *testin
 	}
 	if !writer.wroteHeader {
 		t.Fatal("page render did not commit response headers before the write error")
+	}
+}
+
+func TestAdminCodebaseKnowledgeGraphPage(t *testing.T) {
+	ctx := context.Background()
+	database, err := storesqlite.Open(ctx, filepath.Join(t.TempDir(), "codebase_admin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Initialize(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := auth.NewTokenManager("test", strings.Repeat("k", 32), time.Hour)
+	security := application.NewSecurity(database, manager, 24*time.Hour, 60, 10)
+	if _, err := security.BootstrapAdmin(ctx, "admin@example.test", "long-test-password"); err != nil {
+		t.Fatal(err)
+	}
+	memory := application.NewMemory(database, security)
+	graph := application.NewGraph(database, security)
+	codebaseSvc := codebase.NewService(database, graph, memory, security)
+
+	runtime := httpruntime.New(httpruntime.Options{MaxBodyBytes: 4096, RequestTimeout: time.Second}, database, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	NewAdminHandler(security, AdminOptions{Memory: memory, Codebase: codebaseSvc}).Register(runtime)
+	server := httptest.NewServer(runtime)
+	defer server.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := server.Client()
+	client.Jar = jar
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+
+	form := url.Values{"email": {"admin@example.test"}, "password": {"long-test-password"}}
+	res, err := client.PostForm(server.URL+"/admin/login", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	client.CheckRedirect = nil
+	page, err := client.Get(server.URL + "/admin/codebase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Body.Close()
+
+	var buf bytes.Buffer
+	buf.ReadFrom(page.Body)
+	if !strings.Contains(buf.String(), "OGM Codebase Knowledge Graph") || !strings.Contains(buf.String(), "Symbol Explorer") {
+		t.Fatalf("unexpected codebase page body: %s", buf.String())
 	}
 }
