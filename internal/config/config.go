@@ -56,6 +56,10 @@ var environmentKeys = []string{
 	"MEMORY_EXTRACTION_RETRIES",
 	"MEMORY_EXTRACTION_CONCURRENCY",
 	"MEMORY_EXTRACTION_ALLOW_PRIVATE_HTTP",
+	"MEMORY_CODEBASE_ENABLED",
+	"MEMORY_CODEBASE_ROOT_DIR",
+	"MEMORY_CODEBASE_AUTO_SYNC",
+	"MEMORY_CODEBASE_DEBOUNCE_MS",
 }
 
 // Config is the validated deployment configuration.
@@ -68,6 +72,7 @@ type Config struct {
 	RateLimit  RateLimitConfig
 	Extraction ExtractionConfig
 	Admin      AdminConfig
+	Codebase   CodebaseConfig
 }
 
 type MCPConfig struct {
@@ -126,6 +131,14 @@ type ExtractionConfig struct {
 	AllowPrivateHTTP bool
 }
 
+type CodebaseConfig struct {
+	Enabled        bool
+	RootDir        string
+	AutoSync       bool
+	DebounceMs     int
+	IgnorePatterns []string
+}
+
 // Default returns a local, SQLite-first configuration. Extraction remains off.
 func Default() Config {
 	return Config{
@@ -160,6 +173,12 @@ func Default() Config {
 			Concurrency: 2,
 		},
 		Admin: AdminConfig{SecureCookies: false},
+		Codebase: CodebaseConfig{
+			Enabled:    true,
+			RootDir:    ".",
+			AutoSync:   true,
+			DebounceMs: 400,
+		},
 	}
 }
 
@@ -340,6 +359,15 @@ type fileConfig struct {
 	RateLimit  *fileRateLimitConfig  `json:"rate_limit"`
 	Extraction *fileExtractionConfig `json:"extraction"`
 	Admin      *fileAdminConfig      `json:"admin"`
+	Codebase   *fileCodebaseConfig   `json:"codebase"`
+}
+
+type fileCodebaseConfig struct {
+	Enabled        *bool     `json:"enabled"`
+	RootDir        *string   `json:"root_dir"`
+	AutoSync       *bool     `json:"auto_sync"`
+	DebounceMs     *int      `json:"debounce_ms"`
+	IgnorePatterns *[]string `json:"ignore_patterns"`
 }
 
 type fileAdminConfig struct {
@@ -628,6 +656,23 @@ func (f fileConfig) apply(cfg *Config) error {
 			cfg.Extraction.AllowPrivateHTTP = *f.Extraction.AllowPrivateHTTP
 		}
 	}
+	if f.Codebase != nil {
+		if f.Codebase.Enabled != nil {
+			cfg.Codebase.Enabled = *f.Codebase.Enabled
+		}
+		if f.Codebase.RootDir != nil {
+			cfg.Codebase.RootDir = *f.Codebase.RootDir
+		}
+		if f.Codebase.AutoSync != nil {
+			cfg.Codebase.AutoSync = *f.Codebase.AutoSync
+		}
+		if f.Codebase.DebounceMs != nil {
+			cfg.Codebase.DebounceMs = *f.Codebase.DebounceMs
+		}
+		if f.Codebase.IgnorePatterns != nil {
+			cfg.Codebase.IgnorePatterns = append([]string(nil), (*f.Codebase.IgnorePatterns)...)
+		}
+	}
 	return nil
 }
 
@@ -713,7 +758,13 @@ func applyEnvironment(cfg *Config, lookup func(string) (string, bool)) error {
 	if err := applyInt(lookup, "MEMORY_EXTRACTION_RETRIES", &cfg.Extraction.Retries); err != nil {
 		return err
 	}
-	return applyInt(lookup, "MEMORY_EXTRACTION_CONCURRENCY", &cfg.Extraction.Concurrency)
+	if err := applyInt(lookup, "MEMORY_EXTRACTION_CONCURRENCY", &cfg.Extraction.Concurrency); err != nil {
+		return err
+	}
+	applyBool(lookup, "MEMORY_CODEBASE_ENABLED", &cfg.Codebase.Enabled)
+	applyString(lookup, "MEMORY_CODEBASE_ROOT_DIR", &cfg.Codebase.RootDir)
+	applyBool(lookup, "MEMORY_CODEBASE_AUTO_SYNC", &cfg.Codebase.AutoSync)
+	return applyInt(lookup, "MEMORY_CODEBASE_DEBOUNCE_MS", &cfg.Codebase.DebounceMs)
 }
 
 func validOrigin(value string) bool {

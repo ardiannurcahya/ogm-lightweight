@@ -299,6 +299,10 @@ func (s *Security) AuthorizeProject(ctx context.Context, actor Principal, projec
 	if projectID == "" {
 		return Principal{}, domain.NewError(domain.ErrorNotFound, errors.New("project not found"))
 	}
+	if actor.Kind == "system" || (actor.Admin && actor.UserID == "") {
+		actor.ProjectID = projectID
+		return actor, nil
+	}
 	if actor.Kind == "api_key" {
 		if actor.ProjectID != projectID {
 			return Principal{}, domain.NewError(domain.ErrorNotFound, errors.New("project not found"))
