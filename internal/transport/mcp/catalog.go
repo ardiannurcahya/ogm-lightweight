@@ -51,6 +51,11 @@ func tools() []tool {
 		{Name: "memory_feedback", Description: "Confirm, reject, correct, merge, supersede, stale, or verify a memory.", InputSchema: schema(map[string]any{"memory_id": stringProperty("Memory ID"), "kind": map[string]any{"type": "string", "enum": []string{"confirm", "reject", "correct", "supersede", "merge", "stale", "verified"}}, "detail": map[string]any{"type": "object"}, "content": map[string]any{"type": "object"}, "confidence": map[string]any{"type": "number", "minimum": 0, "maximum": 1}, "episodes": references, "target_id": stringProperty("Merge or supersession target"), "idempotency_key": stringProperty("Stable operation key")}, "memory_id", "kind", "idempotency_key")},
 		{Name: "memory_forget", Description: "Archive or invalidate by default; hard delete requires explicit mode and owner privilege.", InputSchema: schema(map[string]any{"memory_id": stringProperty("Memory ID"), "mode": map[string]any{"type": "string", "enum": []string{"archive", "invalidate", "hard_delete"}, "default": "archive"}, "idempotency_key": stringProperty("Required except for hard_delete")}, "memory_id")},
 		{Name: "memory_inspect", Description: "Read bounded memory provenance and ranking explanation; never returns prompts or credentials.", InputSchema: schema(map[string]any{"memory_id": stringProperty("Memory ID"), "include_inactive": map[string]any{"type": "boolean", "default": false}}, "memory_id"), Annotations: map[string]any{"readOnlyHint": true}},
+		{Name: "codebase_find_symbol", Description: "Find symbols (functions, structs, interfaces, methods) by name, kind, or file without reading source files.", InputSchema: schema(map[string]any{"query": map[string]any{"type": "string", "maxLength": 200}, "kind": map[string]any{"type": "string", "enum": []string{"function", "method", "struct", "interface", "type"}}, "file": map[string]any{"type": "string", "maxLength": 2048}}), Annotations: map[string]any{"readOnlyHint": true}},
+		{Name: "codebase_call_graph", Description: "Trace callers and callees for a symbol up to 2 hops.", InputSchema: schema(map[string]any{"symbol_key": boundedString("Symbol key or name", 2048), "direction": map[string]any{"type": "string", "enum": []string{"callers", "callees", "both"}, "default": "both"}, "depth": map[string]any{"type": "integer", "minimum": 1, "maximum": 2, "default": 1}}, "symbol_key"), Annotations: map[string]any{"readOnlyHint": true}},
+		{Name: "codebase_impact_analysis", Description: "Analyze downstream blast radius, affected files, and past linked incident/decision memories for a symbol.", InputSchema: schema(map[string]any{"symbol_key": boundedString("Symbol key or name", 2048)}, "symbol_key"), Annotations: map[string]any{"readOnlyHint": true}},
+		{Name: "codebase_file_summary", Description: "Get high-density architectural summary of a file (package, LOC, defined symbols, signatures, and linked memories).", InputSchema: schema(map[string]any{"file": boundedString("Relative file path", 2048)}, "file"), Annotations: map[string]any{"readOnlyHint": true}},
+		{Name: "codebase_index", Description: "Scan and index the local codebase directory into the knowledge graph.", InputSchema: schema(map[string]any{"path": boundedString("Root directory path", 2048), "incremental": map[string]any{"type": "boolean", "default": true}})},
 	}
 }
 
@@ -205,6 +210,82 @@ func (s *Server) callTool(ctx context.Context, actor application.Principal, proj
 					},
 				}
 			}
+		}
+	case "codebase_find_symbol":
+		if s.services.Codebase == nil {
+			err = errors.New("codebase service is not configured")
+			break
+		}
+		if s.services.Watcher != nil {
+			_ = s.services.Watcher.CheckAndSyncJIT(ctx)
+		}
+		var input struct {
+			Query string `json:"query"`
+			Kind  string `json:"kind"`
+			File  string `json:"file"`
+		}
+		if err = decodeStrict(call.Arguments, &input); err == nil {
+			value, err = s.services.Codebase.FindSymbol(ctx, actor, projectID, input.Query, input.Kind, input.File)
+		}
+	case "codebase_call_graph":
+		if s.services.Codebase == nil {
+			err = errors.New("codebase service is not configured")
+			break
+		}
+		if s.services.Watcher != nil {
+			_ = s.services.Watcher.CheckAndSyncJIT(ctx)
+		}
+		var input struct {
+			SymbolKey string `json:"symbol_key"`
+			Direction string `json:"direction"`
+			Depth     int    `json:"depth"`
+		}
+		if err = decodeStrict(call.Arguments, &input); err == nil {
+			value, err = s.services.Codebase.GetCallGraph(ctx, actor, projectID, input.SymbolKey, input.Direction, input.Depth)
+		}
+	case "codebase_impact_analysis":
+		if s.services.Codebase == nil {
+			err = errors.New("codebase service is not configured")
+			break
+		}
+		if s.services.Watcher != nil {
+			_ = s.services.Watcher.CheckAndSyncJIT(ctx)
+		}
+		var input struct {
+			SymbolKey string `json:"symbol_key"`
+		}
+		if err = decodeStrict(call.Arguments, &input); err == nil {
+			value, err = s.services.Codebase.GetImpactAnalysis(ctx, actor, projectID, input.SymbolKey)
+		}
+	case "codebase_file_summary":
+		if s.services.Codebase == nil {
+			err = errors.New("codebase service is not configured")
+			break
+		}
+		if s.services.Watcher != nil {
+			_ = s.services.Watcher.CheckAndSyncJIT(ctx)
+		}
+		var input struct {
+			File string `json:"file"`
+		}
+		if err = decodeStrict(call.Arguments, &input); err == nil {
+			value, err = s.services.Codebase.GetFileSummary(ctx, actor, projectID, input.File)
+		}
+	case "codebase_index":
+		if s.services.Codebase == nil {
+			err = errors.New("codebase service is not configured")
+			break
+		}
+		var input struct {
+			Path        string   `json:"path"`
+			Incremental bool     `json:"incremental"`
+			Ignore      []string `json:"ignore"`
+		}
+		if err = decodeStrict(call.Arguments, &input); err == nil {
+			if input.Path == "" {
+				input.Path = "."
+			}
+			value, err = s.services.Codebase.IndexDirectory(ctx, actor, projectID, input.Path, input.Ignore)
 		}
 	default:
 		return nil, errors.New("invalid params")

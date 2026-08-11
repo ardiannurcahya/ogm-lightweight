@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/application"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/codebase"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/transport/httpruntime"
 )
@@ -55,6 +56,8 @@ type Services struct {
 	Memory   *application.Memory
 	Graph    *application.Graph
 	Security *application.Security
+	Codebase *codebase.Service
+	Watcher  *codebase.Watcher
 }
 
 type Options struct {

@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ardiannurcahya/ogm-lightweight/internal/application"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/auth"
+	"github.com/ardiannurcahya/ogm-lightweight/internal/codebase"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/config"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/domain"
 	"github.com/ardiannurcahya/ogm-lightweight/internal/extraction"
@@ -96,7 +98,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		if errors.Is(err, storesqlite.ErrMigrationNeeded) {
 			// auto_migrate=false with pending migrations is the documented
 			// local-dev path: keep serving, but make the stale schema visible.
-			logger.Warn("database migrations are pending; data-plane endpoints may fail until ogm-lm migrate runs",
+			logger.Warn("database migrations are pending; data-plane endpoints may fail until ogm-lw migrate runs",
 				"operation", "server.run",
 				"auto_migrate", cfg.Database.AutoMigrate,
 				"result", "migration_pending",
@@ -139,8 +141,36 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		provider = extraction.NewOpenAICompatible(cfg.Extraction)
 	}
 	rest.NewKnowledgeHandler(application.NewKnowledge(database, database, security, provider, cfg.Extraction.Enabled), securityHandler).Register(httpRuntime)
-	rest.NewAdminHandler(security, rest.AdminOptions{Memory: memory, SecureCookies: cfg.Admin.SecureCookies}).Register(httpRuntime)
-	mcpServer := mcp.NewWithOptions(mcp.Services{Memory: memory, Graph: graph, Security: security}, mcpOptions(cfg))
+	codebaseService := codebase.NewService(database, graph, memory, security)
+	var watcher *codebase.Watcher
+	if cfg.Codebase.Enabled {
+		watcher = codebase.NewWatcher(codebaseService, codebase.WatcherConfig{
+			Enabled:        cfg.Codebase.Enabled,
+			RootDir:        cfg.Codebase.RootDir,
+			ProjectID:      "default",
+			DebouncePeriod: time.Duration(cfg.Codebase.DebounceMs) * time.Millisecond,
+			IgnorePatterns: cfg.Codebase.IgnorePatterns,
+		}, application.Principal{Kind: "system", ID: "system", Admin: true}, logger)
+		if cfg.Codebase.AutoSync {
+			_ = watcher.Start(ctx)
+			defer watcher.Stop()
+		}
+	}
+
+	rest.NewAdminHandler(security, rest.AdminOptions{
+		Memory:        memory,
+		Codebase:      codebaseService,
+		Watcher:       watcher,
+		SecureCookies: cfg.Admin.SecureCookies,
+	}).Register(httpRuntime)
+
+	mcpServer := mcp.NewWithOptions(mcp.Services{
+		Memory:   memory,
+		Graph:    graph,
+		Security: security,
+		Codebase: codebaseService,
+		Watcher:  watcher,
+	}, mcpOptions(cfg))
 	mcpServer.Register(httpRuntime)
 	defer mcpServer.Close()
 	server := newHTTPServer(cfg, httpRuntime)
@@ -201,7 +231,15 @@ func MCP(ctx context.Context, cfg config.Config, input io.Reader, output io.Writ
 		return err
 	}
 	security := application.NewSecurity(database, manager, cfg.Token.RefreshTTL, cfg.RateLimit.RequestsPerMinute, cfg.RateLimit.Burst)
-	server := mcp.NewWithOptions(mcp.Services{Memory: application.NewMemory(database, security), Graph: application.NewGraph(database, security), Security: security}, mcpOptions(cfg))
+	memory := application.NewMemory(database, security)
+	graph := application.NewGraph(database, security)
+	codebaseService := codebase.NewService(database, graph, memory, security)
+	server := mcp.NewWithOptions(mcp.Services{
+		Memory:   memory,
+		Graph:    graph,
+		Security: security,
+		Codebase: codebaseService,
+	}, mcpOptions(cfg))
 	logger.Info("MCP stdio started", "operation", "mcp.stdio", "result", "started")
 	if err := server.ServeStdio(ctx, input, output, credential, projectID); err != nil {
 		return err
@@ -311,7 +349,7 @@ func normalizeHarnessOptions(options HarnessOptions) HarnessOptions {
 		options.Project = "default"
 	}
 	if options.BinaryName == "" {
-		options.BinaryName = "ogm-lm"
+		options.BinaryName = "ogm-lw"
 	}
 	if options.EnvPath == "" {
 		options.EnvPath = filepath.Join(userConfigDir(), "ogm-lightweight", "env")
@@ -640,7 +678,7 @@ func harnessCommand(options HarnessOptions) (string, []string) {
 	}
 	switch options.Engine {
 	case "docker":
-		command := fmt.Sprintf("set -a; . %s; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec docker exec -i -e MEMORY_MCP_CREDENTIAL -e MEMORY_MCP_PROJECT_ID ogm-lightweight ogm-lm mcp", shellQuote(options.EnvPath))
+		command := fmt.Sprintf("set -a; . %s; set +a; export MEMORY_MCP_CREDENTIAL=\"$OGM_API_KEY\" MEMORY_MCP_PROJECT_ID=\"$OGM_PROJECT_ID\"; exec docker exec -i -e MEMORY_MCP_CREDENTIAL -e MEMORY_MCP_PROJECT_ID ogm-lightweight ogm-lw mcp", shellQuote(options.EnvPath))
 		return "sh", []string{"-lc", command}
 	case "script":
 		return harnessShellCommand(options, options.BinaryName)
@@ -811,4 +849,62 @@ func Bootstrap(ctx context.Context, cfg config.Config, email, password string, l
 	}
 	logger.Info("initial administrator created", "operation", "security.bootstrap", "result", "success")
 	return nil
+}
+
+// IndexCodebase scans a codebase directory and builds its structural knowledge graph.
+func IndexCodebase(ctx context.Context, cfg config.Config, projectID, dir string, ignore []string, logger *slog.Logger) (domain.IndexStats, error) {
+	operationLock, err := storesqlite.AcquireServiceLock(ctx, cfg.Database.Path)
+	if err != nil {
+		return domain.IndexStats{}, err
+	}
+	defer operationLock.Close()
+	database, err := storesqlite.Open(ctx, cfg.Database.Path)
+	if err != nil {
+		return domain.IndexStats{}, err
+	}
+	defer database.Close()
+	if err := database.Initialize(ctx, cfg.Database.AutoMigrate); err != nil {
+		return domain.IndexStats{}, err
+	}
+
+	tokenManager, err := auth.NewTokenManager(cfg.Token.Issuer, "offline-index-signing-key-000000", cfg.Token.AccessTTL)
+	if err != nil {
+		return domain.IndexStats{}, err
+	}
+	security := application.NewSecurity(database, tokenManager, cfg.Token.RefreshTTL, cfg.RateLimit.RequestsPerMinute, cfg.RateLimit.Burst)
+	memory := application.NewMemory(database, security)
+	graph := application.NewGraph(database, security)
+	service := codebase.NewService(database, graph, memory, security)
+
+	if projectID == "" {
+		projectID = "default"
+	}
+	if dir == "" {
+		dir = cfg.Codebase.RootDir
+	}
+	if len(ignore) == 0 {
+		ignore = cfg.Codebase.IgnorePatterns
+	}
+
+	_ = database.WithinTx(ctx, func(tx *sql.Tx) error {
+		var userID string
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM users ORDER BY created_at ASC LIMIT 1").Scan(&userID); err != nil || userID == "" {
+			userID = "system-admin"
+			_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO users (id, email, password_hash, is_admin, created_at) VALUES (?, ?, ?, 1, ?)", userID, "system@local.internal", "offline-placeholder-hash", time.Now().UTC().Format(time.RFC3339))
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM projects WHERE id = ?", projectID).Scan(&count); err == nil && count == 0 {
+			_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO projects (id, name, created_by, created_at) VALUES (?, ?, ?, ?)", projectID, "Default Project", userID, time.Now().UTC().Format(time.RFC3339))
+			_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO project_memberships (project_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", projectID, userID, time.Now().UTC().Format(time.RFC3339))
+		}
+		return nil
+	})
+
+	actor := application.Principal{Kind: "system", ID: "system", Admin: true}
+	stats, err := service.IndexDirectory(ctx, actor, projectID, dir, ignore)
+	if err != nil {
+		return stats, err
+	}
+	logger.Info("codebase indexed successfully", "operation", "codebase.index", "project_id", projectID, "files", stats.FilesIndexed, "symbols", stats.SymbolsCount, "duration", stats.Duration)
+	return stats, nil
 }

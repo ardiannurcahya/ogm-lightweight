@@ -79,7 +79,7 @@ func TestProtocolMethodsAndStrictCatalog(t *testing.T) {
 
 	listed := fixture.server.handle(context.Background(), state, fixture.actor, rpcRequest(2, "tools/list", `{}`))
 	encoded, _ := json.Marshal(listed.Result)
-	for _, name := range []string{"memory_recall", "memory_observe", "memory_commit", "memory_feedback", "memory_forget", "memory_inspect"} {
+	for _, name := range []string{"memory_recall", "memory_observe", "memory_commit", "memory_feedback", "memory_forget", "memory_inspect", "codebase_find_symbol", "codebase_call_graph", "codebase_impact_analysis", "codebase_file_summary", "codebase_index"} {
 		if !bytes.Contains(encoded, []byte(name)) {
 			t.Errorf("tools/list missing %s", name)
 		}
@@ -88,8 +88,8 @@ func TestProtocolMethodsAndStrictCatalog(t *testing.T) {
 		Tools []tool `json:"tools"`
 	}
 	_ = json.Unmarshal(encoded, &catalog)
-	if len(catalog.Tools) != 6 {
-		t.Fatalf("tools/list count = %d, want 6", len(catalog.Tools))
+	if len(catalog.Tools) != 11 {
+		t.Fatalf("tools/list count = %d, want 11", len(catalog.Tools))
 	}
 
 	resourcesResponse := fixture.server.handle(context.Background(), state, fixture.actor, rpcRequest(3, "resources/list", `{}`))

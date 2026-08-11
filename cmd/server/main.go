@@ -20,31 +20,33 @@ import (
 )
 
 const usage = `Usage:
-  ogm-lm [serve] [-config path]
-  ogm-lm migrate [-config path]
-  ogm-lm bootstrap [-config path]
-  ogm-lm mcp [-config path]
-	  ogm-lm --h harness [--dry-run|--print|--apply] [-config path]
-	  ogm-lm harness install --harness name [--engine binary|docker|script|http] [--dry-run|--print|--apply] [-config path]
-	  ogm-lm harness print --harness name [--engine binary|docker|script|http] [-config path]
-	  ogm-lm harness doctor --harness name [--engine binary|docker|script|http] [-config path]
-	  ogm-lm backup -out path [-config path]
-	  ogm-lm restore -from path -apply [-config path]
-	  ogm-lm integrity|checkpoint|fts-rebuild [-config path]
-	  ogm-lm vacuum -apply [-config path]
-	  ogm-lm export -project id -out path [-config path]
-	  ogm-lm import -in path -owner email [-project new-id] [-apply] [-config path]
-	  ogm-lm retention -older-than duration [-apply] [-config path]
-	  ogm-lm hold-create -project id -owner email -resource-type type -resource-id id -reason text [-config path]
-	  ogm-lm hold-list -project id -owner email [-config path]
-	  ogm-lm hold-release -project id -owner email -hold id [-config path]
-  ogm-lm -migrate [-config path]
+  ogm-lw [serve] [-config path]
+  ogm-lw migrate [-config path]
+  ogm-lw bootstrap [-config path]
+  ogm-lw mcp [-config path]
+  ogm-lw index [-project id] [-out dir] [-config path]
+	  ogm-lw --h harness [--dry-run|--print|--apply] [-config path]
+	  ogm-lw harness install --harness name [--engine binary|docker|script|http] [--dry-run|--print|--apply] [-config path]
+	  ogm-lw harness print --harness name [--engine binary|docker|script|http] [-config path]
+	  ogm-lw harness doctor --harness name [--engine binary|docker|script|http] [-config path]
+	  ogm-lw backup -out path [-config path]
+	  ogm-lw restore -from path -apply [-config path]
+	  ogm-lw integrity|checkpoint|fts-rebuild [-config path]
+	  ogm-lw vacuum -apply [-config path]
+	  ogm-lw export -project id -out path [-config path]
+	  ogm-lw import -in path -owner email [-project new-id] [-apply] [-config path]
+	  ogm-lw retention -older-than duration [-apply] [-config path]
+	  ogm-lw hold-create -project id -owner email -resource-type type -resource-id id -reason text [-config path]
+	  ogm-lw hold-list -project id -owner email [-config path]
+	  ogm-lw hold-release -project id -owner email -hold id [-config path]
+  ogm-lw -migrate [-config path]
 
 Commands:
   serve    start the server (default)
   migrate  apply database migrations and exit
   bootstrap  create the initial administrator from protected environment input
   mcp        serve MCP over stdio using protected environment credentials
+  index      scan and index codebase symbols into the persistent knowledge graph
 	  harness    install, print, or diagnose local agent harness MCP configuration
 	  backup     create an online-safe standalone SQLite backup
 	  restore    stopped-only validated restore; requires -apply and preserves .pre-restore database
@@ -180,8 +182,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps depe
 			logger.Error("MCP stdio stopped", "operation", "mcp.stdio", "result", "failed")
 			return 1
 		}
+	case "index":
+		stats, err := serverruntime.IndexCodebase(ctx, cfg, cmd.projectID, cmd.path, nil, logger)
+		if err != nil {
+			logger.Error("codebase indexing failed", "operation", "codebase.index", "result", "failed", "error", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Codebase indexing completed: %d files indexed, %d symbols extracted in %v\n", stats.FilesIndexed, stats.SymbolsCount, stats.Duration)
 	case "harness":
-		options := serverruntime.HarnessOptions{Mode: cmd.harnessMode, Harness: normalizeHarnessCLI(cmd.harness), Engine: normalizeHarnessEngineCLI(cmd.engine), Endpoint: cmd.endpoint, Command: cmd.engineCmd, Scope: cmd.scope, Project: cmd.projectID, ConfigPath: cmd.configFile, Apply: cmd.apply, DryRun: cmd.dryRun, BinaryName: "ogm-lm"}
+		options := serverruntime.HarnessOptions{Mode: cmd.harnessMode, Harness: normalizeHarnessCLI(cmd.harness), Engine: normalizeHarnessEngineCLI(cmd.engine), Endpoint: cmd.endpoint, Command: cmd.engineCmd, Scope: cmd.scope, Project: cmd.projectID, ConfigPath: cmd.configFile, Apply: cmd.apply, DryRun: cmd.dryRun, BinaryName: "ogm-lw"}
 		if cmd.printOnly {
 			options.Mode = serverruntime.HarnessModePrint
 		}
@@ -211,7 +220,7 @@ func parseCommand(args []string) (command, bool, bool) {
 		switch args[0] {
 		case "help", "-h", "--help", "-help":
 			return command{}, true, true
-		case "serve", "migrate", "bootstrap", "mcp", "backup", "restore", "integrity", "checkpoint", "fts-rebuild", "vacuum", "export", "import", "retention", "hold-create", "hold-list", "hold-release":
+		case "serve", "migrate", "bootstrap", "mcp", "index", "backup", "restore", "integrity", "checkpoint", "fts-rebuild", "vacuum", "export", "import", "retention", "hold-create", "hold-list", "hold-release":
 			return parseFlags(args[0], args[1:], false)
 		case "harness":
 			return parseHarnessCommand(args[1:])
@@ -313,7 +322,7 @@ func parseFlags(name string, args []string, legacy bool) (command, bool, bool) {
 		return command{}, false, false
 	}
 	allowed := map[string]map[string]bool{
-		"serve": {"config": true}, "migrate": {"config": true}, "bootstrap": {"config": true}, "mcp": {"config": true},
+		"serve": {"config": true}, "migrate": {"config": true}, "bootstrap": {"config": true}, "mcp": {"config": true}, "index": {"config": true, "project": true, "out": true},
 		"backup": {"config": true, "out": true}, "restore": {"config": true, "from": true, "apply": true},
 		"integrity": {"config": true}, "checkpoint": {"config": true}, "fts-rebuild": {"config": true}, "vacuum": {"config": true, "apply": true},
 		"export": {"config": true, "out": true, "project": true}, "import": {"config": true, "in": true, "owner": true, "project": true, "apply": true},
